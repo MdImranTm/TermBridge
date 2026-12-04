@@ -147,12 +147,78 @@ function stopOpenCodeService() {
 }
 
 async function openCodeHealth(url) {
-  try {
-    const response = await fetch(url + '/global/health');
-    return response.ok;
-  } catch {
-    return false;
+  for (const route of ['/api/status', '/api/health', '/global/health']) {
+    try {
+      const response = await fetch(url + route, { signal: AbortSignal.timeout(2500) });
+      if (response.ok) return true;
+    } catch {}
   }
+  return false;
+}
+
+function unwrapOpenCode(value) {
+  if (
+    value &&
+    typeof value === 'object' &&
+    !Array.isArray(value) &&
+    Object.prototype.hasOwnProperty.call(value, 'data')
+  ) {
+    return value.data;
+  }
+  return value;
+}
+
+async function openCodeApi(pathname, options = {}, timeoutMs = 10000) {
+  if (!opencodeService?.url) throw new Error('OpenCode service is not running.');
+
+  const clean = pathname.startsWith('/') ? pathname : '/' + pathname;
+  const candidates = clean.startsWith('/api/')
+    ? [clean, clean.slice(4)]
+    : ['/api' + clean, clean];
+
+  let lastError = null;
+
+  for (const route of [...new Set(candidates)]) {
+    try {
+      return await fetchJson(opencodeService.url + route, options, timeoutMs);
+    } catch (error) {
+      lastError = error;
+      const message = String(error?.message || error || '');
+      if (!/^404\b/.test(message) && !/404\s/.test(message)) throw error;
+    }
+  }
+
+  throw lastError || new Error('OpenCode API route is unavailable.');
+}
+
+function openCodeMessages(value) {
+  const unwrapped = unwrapOpenCode(value);
+  if (Array.isArray(unwrapped)) return unwrapped;
+  if (Array.isArray(unwrapped?.messages)) return unwrapped.messages;
+  return [];
+}
+
+function openCodeMessageId(message) {
+  return String(
+    message?.id ||
+    message?.messageID ||
+    message?.info?.id ||
+    message?.info?.messageID ||
+    ''
+  ).trim();
+}
+
+function openCodeMessageRole(message) {
+  return String(message?.role || message?.type || message?.info?.role || '').toLowerCase();
+}
+
+function openCodeCompletedAt(message) {
+  const value =
+    message?.time?.completed ??
+    message?.info?.time?.completed ??
+    message?.completedAt ??
+    message?.info?.completedAt;
+  return value == null ? 0 : Number(value) || Date.parse(String(value)) || 0;
 }
 
 async function ensureOpenCodeService(cwd) {
@@ -203,7 +269,7 @@ async function ensureOpenCodeService(cwd) {
     }
   });
 
-  const deadline = Date.now() + 15000;
+  const deadline = Date.now() + 18000;
   while (Date.now() < deadline) {
     if (await openCodeHealth(url)) return opencodeService;
     await sleep(250);
@@ -215,63 +281,84 @@ async function ensureOpenCodeService(cwd) {
 }
 
 async function ensureOpenCodeSession(cwd, requestedSessionId = '') {
-  const service = await ensureOpenCodeService(cwd);
+  await ensureOpenCodeService(cwd);
   const wanted = String(requestedSessionId || '').trim();
 
   if (wanted) {
     try {
-      const session = await fetchJson(
-        service.url + '/session/' + encodeURIComponent(wanted),
+      const session = unwrapOpenCode(await openCodeApi(
+        '/session/' + encodeURIComponent(wanted),
         { method: 'GET' },
         8000
-      );
-      if (session?.id) {
-        opencodeActiveSessionId = session.id;
-        return { service, sessionId: session.id };
+      ));
+      const id = String(session?.id || session?.sessionID || '').trim();
+      if (id) {
+        opencodeActiveSessionId = id;
+        return { service: opencodeService, sessionId: id };
       }
     } catch {}
   }
 
-  const created = await fetchJson(
-    service.url + '/session',
+  const created = unwrapOpenCode(await openCodeApi(
+    '/session',
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ title: 'TermBridge' })
     },
     10000
-  );
+  ));
 
   const sessionId = String(created?.id || created?.sessionID || '').trim();
   if (!sessionId) throw new Error('OpenCode did not return a session ID.');
 
   opencodeActiveSessionId = sessionId;
-  return { service, sessionId };
+  return { service: opencodeService, sessionId };
 }
 
 function openCodeModelObject(model) {
   const value = String(model || '').trim();
-  if (!value || value === 'Default' || !value.includes('/')) return undefined;
+  if (!value || !value.includes('/')) return undefined;
   const slash = value.indexOf('/');
   return {
     providerID: value.slice(0, slash),
-    modelID: value.slice(slash + 1)
+    id: value.slice(slash + 1)
   };
 }
 
 function extractOpenCodeMessageText(message) {
-  const parts = Array.isArray(message?.parts) ? message.parts : [];
+  const parts = Array.isArray(message?.parts)
+    ? message.parts
+    : Array.isArray(message?.content)
+      ? message.content
+      : Array.isArray(message?.info?.content)
+        ? message.info.content
+        : [];
+
   return parts
     .filter((part) => part?.type === 'text' && !part?.synthetic)
-    .map((part) => String(part.text || '').trim())
+    .map((part) => String(part.text || part.content || '').trim())
     .filter(Boolean)
     .join('\n\n');
 }
 
 function syncOpenCodeMessageState(sessionId, message) {
   const info = message?.info || message || {};
-  const providerID = String(info.providerID || info.provider?.id || '').trim();
-  const modelID = String(info.modelID || info.model?.id || '').trim();
+  const modelRef = info.model || info.modelRef || {};
+  const providerID = String(
+    info.providerID ||
+    info.provider?.id ||
+    modelRef.providerID ||
+    modelRef.providerId ||
+    ''
+  ).trim();
+  const modelID = String(
+    info.modelID ||
+    info.modelId ||
+    modelRef.id ||
+    modelRef.modelID ||
+    ''
+  ).trim();
   const model = providerID && modelID ? providerID + '/' + modelID : '';
   const subagent = String(info.agent || info.agentName || '').trim();
   const key = [sessionId, model, subagent].join('|');
@@ -282,33 +369,36 @@ function syncOpenCodeMessageState(sessionId, message) {
       agent: 'opencode',
       sessionId,
       model,
-      subagent
+      subagent,
+      context: info.tokens || info.usage || null
     });
   }
+}
+
+async function readOpenCodeSessionSnapshot(sessionId, limit = 12) {
+  const [sessionValue, messageValue] = await Promise.all([
+    openCodeApi('/session/' + encodeURIComponent(sessionId), { method: 'GET' }, 6000),
+    openCodeApi(
+      '/session/' + encodeURIComponent(sessionId) + '/message?order=desc&limit=' + limit,
+      { method: 'GET' },
+      6000
+    )
+  ]);
+
+  return {
+    session: unwrapOpenCode(sessionValue) || null,
+    messages: openCodeMessages(messageValue)
+  };
 }
 
 async function pollOpenCodeSession(sessionId) {
   if (!opencodeService?.url || !sessionId) return;
   try {
-    const [sessionInfo, messages] = await Promise.all([
-      fetchJson(
-        opencodeService.url + '/session/' + encodeURIComponent(sessionId),
-        { method: 'GET' },
-        5000
-      ),
-      fetchJson(
-        opencodeService.url + '/session/' + encodeURIComponent(sessionId) + '/message?limit=6',
-        { method: 'GET' },
-        5000
-      )
-    ]);
-
-    if (sessionInfo) syncOpenCodeMessageState(sessionId, sessionInfo);
-
-    if (Array.isArray(messages) && messages.length) {
-      const latest = [...messages].reverse().find((item) => item?.info);
-      if (latest) syncOpenCodeMessageState(sessionId, latest);
-    }
+    const snapshot = await readOpenCodeSessionSnapshot(sessionId, 6);
+    if (snapshot.session) syncOpenCodeMessageState(sessionId, snapshot.session);
+    const latest = snapshot.messages.find((item) => openCodeMessageRole(item) === 'assistant') ||
+      snapshot.messages.find((item) => item?.info);
+    if (latest) syncOpenCodeMessageState(sessionId, latest);
   } catch {}
 }
 
@@ -319,12 +409,45 @@ function startOpenCodeSync(sessionId) {
   opencodeSyncTimer = setInterval(() => pollOpenCodeSession(sessionId), 1800);
 }
 
+async function sendOpenCodePrompt(sessionId, body, signal) {
+  try {
+    return await openCodeApi(
+      '/session/' + encodeURIComponent(sessionId) + '/prompt',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+        signal
+      },
+      30000
+    );
+  } catch (error) {
+    const message = String(error?.message || error || '');
+    if (!/404/.test(message)) throw error;
+
+    return await openCodeApi(
+      '/session/' + encodeURIComponent(sessionId) + '/message',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+        signal
+      },
+      30000
+    );
+  }
+}
+
 async function runOpenCodeSharedPrompt(prompt, options = {}) {
   const cwd = currentCwd || projectRoot || os.homedir();
   let shared;
 
   try {
-    shared = await ensureOpenCodeSession(cwd, options.engineSessionId || opencodeActiveSessionId);
+    const requestedSessionId = Object.prototype.hasOwnProperty.call(options, 'engineSessionId')
+      ? String(options.engineSessionId || '')
+      : opencodeActiveSessionId;
+
+    shared = await ensureOpenCodeSession(cwd, requestedSessionId);
   } catch (error) {
     send('chat:complete', {
       ok: false,
@@ -335,7 +458,7 @@ async function runOpenCodeSharedPrompt(prompt, options = {}) {
     return;
   }
 
-  const { service, sessionId } = shared;
+  const { sessionId } = shared;
   opencodeActiveSessionId = sessionId;
   startOpenCodeSync(sessionId);
 
@@ -349,10 +472,19 @@ async function runOpenCodeSharedPrompt(prompt, options = {}) {
   });
 
   send('terminal:data', {
-    raw: '\r\n[TermBridge] Sending prompt to the shared OpenCode session…\r\n',
+    raw: '\r\n[TermBridge] OpenCode prompt queued in shared session ' + sessionId + '\r\n',
     agent: 'opencode',
     source: 'chat-runner'
   });
+
+  let before = { session: null, messages: [] };
+  try {
+    before = await readOpenCodeSessionSnapshot(sessionId, 12);
+  } catch {}
+
+  const beforeIds = new Set(before.messages.map(openCodeMessageId).filter(Boolean));
+  const beforeIdle = Number(before.session?.time?.idle || 0) || 0;
+  const sendStartedAt = Date.now();
 
   const body = {
     parts: [{ type: 'text', text: String(prompt || '') }]
@@ -360,40 +492,111 @@ async function runOpenCodeSharedPrompt(prompt, options = {}) {
 
   const model = openCodeModelObject(options.model);
   if (model) body.model = model;
-  if (options.subagent && options.subagent !== 'Default') {
-    body.agent = String(options.subagent);
-  }
+  if (options.subagent) body.agent = String(options.subagent);
 
   opencodeController = new AbortController();
 
+  let streamedText = '';
+  let lastTextChangeAt = Date.now();
+  let lastCandidate = null;
+
   try {
-    const response = await fetchJson(
-      service.url + '/session/' + encodeURIComponent(sessionId) + '/message',
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-        signal: opencodeController.signal
-      },
-      15 * 60 * 1000
-    );
+    await sendOpenCodePrompt(sessionId, body, opencodeController.signal);
 
-    const text = extractOpenCodeMessageText(response).trim();
-    syncOpenCodeMessageState(sessionId, response);
+    const deadline = Date.now() + 15 * 60 * 1000;
 
+    while (Date.now() < deadline) {
+      if (opencodeController.signal.aborted) {
+        throw Object.assign(new Error('OpenCode request stopped.'), { name: 'AbortError' });
+      }
+
+      let snapshot;
+      try {
+        snapshot = await readOpenCodeSessionSnapshot(sessionId, 20);
+      } catch (error) {
+        if (opencodeController.signal.aborted) throw error;
+        await sleep(500);
+        continue;
+      }
+
+      if (snapshot.session) syncOpenCodeMessageState(sessionId, snapshot.session);
+
+      const assistantMessages = snapshot.messages.filter(
+        (item) => openCodeMessageRole(item) === 'assistant'
+      );
+
+      const candidate =
+        assistantMessages.find((item) => {
+          const id = openCodeMessageId(item);
+          return id && !beforeIds.has(id);
+        }) ||
+        assistantMessages.find((item) => openCodeCompletedAt(item) >= sendStartedAt - 1500) ||
+        assistantMessages[0] ||
+        null;
+
+      if (candidate) {
+        lastCandidate = candidate;
+        syncOpenCodeMessageState(sessionId, candidate);
+        const text = extractOpenCodeMessageText(candidate).trim();
+
+        if (text && text !== streamedText) {
+          const delta = text.startsWith(streamedText)
+            ? text.slice(streamedText.length)
+            : text;
+          streamedText = text;
+          lastTextChangeAt = Date.now();
+          if (delta) send('chat:stream', { agent: 'opencode', text: delta });
+        }
+      }
+
+      const idle = Number(snapshot.session?.time?.idle || 0) || 0;
+      const newIdle = idle && idle !== beforeIdle && idle >= sendStartedAt - 1500;
+      const outcome = String(snapshot.session?.outcome || '').toLowerCase();
+      const assistantCompleted = Boolean(lastCandidate && openCodeCompletedAt(lastCandidate));
+      const textStable = streamedText && (Date.now() - lastTextChangeAt > 900);
+
+      if (
+        newIdle ||
+        (assistantCompleted && textStable) ||
+        (outcome && outcome !== 'running' && outcome !== 'busy' && textStable)
+      ) {
+        if (outcome === 'failed') {
+          const errorText = String(
+            snapshot.session?.error?.message ||
+            snapshot.session?.error ||
+            'OpenCode reported a failed run.'
+          );
+          throw new Error(errorText);
+        }
+
+        const finalText = streamedText || extractOpenCodeMessageText(lastCandidate).trim();
+        send('chat:complete', {
+          ok: Boolean(finalText),
+          agent: 'opencode',
+          code: 0,
+          sessionId,
+          error: finalText ? '' : 'OpenCode finished but returned no visible reply.',
+          text: finalText
+        });
+
+        send('terminal:data', {
+          raw: '[TermBridge] OpenCode turn completed.\r\n',
+          agent: 'opencode',
+          source: 'chat-runner'
+        });
+        return;
+      }
+
+      await sleep(350);
+    }
+
+    const fallbackText = streamedText || extractOpenCodeMessageText(lastCandidate).trim();
     send('chat:complete', {
-      ok: Boolean(text),
+      ok: Boolean(fallbackText),
       agent: 'opencode',
-      code: 0,
       sessionId,
-      error: text ? '' : 'OpenCode completed but returned no visible text.',
-      text
-    });
-
-    send('terminal:data', {
-      raw: '[TermBridge] OpenCode reply received in the shared session.\r\n',
-      agent: 'opencode',
-      source: 'chat-runner'
+      error: fallbackText ? '' : 'OpenCode did not finish before the TermBridge timeout.',
+      text: fallbackText
     });
   } catch (error) {
     const aborted = error?.name === 'AbortError';
@@ -401,8 +604,8 @@ async function runOpenCodeSharedPrompt(prompt, options = {}) {
       ok: false,
       agent: 'opencode',
       sessionId,
-      error: aborted ? 'OpenCode request stopped.' : error.message,
-      text: ''
+      error: aborted ? 'OpenCode request stopped.' : String(error?.message || error),
+      text: streamedText
     });
   } finally {
     opencodeController = null;
@@ -1216,7 +1419,9 @@ async function startTerminal(agent = currentAgent, cwd = currentCwd, options = {
     try {
       const shared = await ensureOpenCodeSession(
         selectedCwd,
-        options.engineSessionId || opencodeActiveSessionId
+        Object.prototype.hasOwnProperty.call(options, 'engineSessionId')
+          ? String(options.engineSessionId || '')
+          : opencodeActiveSessionId
       );
       effectiveOptions = {
         ...options,
@@ -1821,10 +2026,17 @@ app.whenReady().then(() => {
       opencodeController = null;
     }
     if (opencodeService?.url && opencodeActiveSessionId) {
-      fetch(
-        opencodeService.url + '/session/' + encodeURIComponent(opencodeActiveSessionId) + '/abort',
-        { method: 'POST' }
-      ).catch(() => {});
+      openCodeApi(
+        '/session/' + encodeURIComponent(opencodeActiveSessionId) + '/interrupt?resume=false',
+        { method: 'POST' },
+        5000
+      ).catch(() =>
+        openCodeApi(
+          '/session/' + encodeURIComponent(opencodeActiveSessionId) + '/abort',
+          { method: 'POST' },
+          5000
+        ).catch(() => {})
+      );
     }
     return true;
   });
