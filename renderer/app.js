@@ -41,6 +41,7 @@ const els = {
   projectPath: $('#projectPath'),
   projectMeta: $('#projectMeta'),
   refreshProjectBtn: $('#refreshProjectBtn'),
+  closeProjectBtn: $('#closeProjectBtn'),
   fileTools: $('#fileTools'),
   fileSearch: $('#fileSearch'),
   fileCount: $('#fileCount'),
@@ -1372,6 +1373,8 @@ function renderProject(project) {
   els.projectPath.textContent = project?.path || 'Choose a folder to start';
   els.projectMeta.innerHTML = '';
 
+  els.closeProjectBtn.classList.toggle('hidden', !project);
+
   if (!project) {
     els.projectMeta.innerHTML =
       '<div class="empty-panel"><b>No project open</b><span>Select a folder. Nothing is reviewed or modified automatically.</span></div>';
@@ -1415,6 +1418,26 @@ function renderProject(project) {
     session.hasProject = true;
     saveSessions();
   }
+}
+
+async function closeActiveProject() {
+  const session = activeSession();
+
+  await api.closeProject();
+  renderProject(null);
+
+  if (session) {
+    session.cwd = '';
+    session.hasProject = false;
+    session.engineSessionIds = {};
+    saveSessions();
+  }
+
+  state.cwd = '';
+  addActivity('Project closed', 'Local workspace');
+  setStatus('Project closed', 'ok');
+
+  if (state.agent) await setEngine(state.agent);
 }
 
 async function pickProject() {
@@ -2215,6 +2238,7 @@ els.chatSearch.addEventListener('input', renderSessions);
 
 els.projectBtn.addEventListener('click', pickProject);
 els.openFolderBtn.addEventListener('click', pickProject);
+els.closeProjectBtn.addEventListener('click', closeActiveProject);
 els.refreshProjectBtn.addEventListener('click', async () => {
   const project = await api.refreshProject();
   renderProject(project);
