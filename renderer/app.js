@@ -2195,7 +2195,6 @@ async function useSelectedProvider() {
   closeSettings();
   await setEngine('provider');
   const provider = state.providers.find((item) => item.id === id);
-  if (provider?.defaultModel) options.model = provider.defaultModel;
   await loadEngineCapabilities(false);
   renderAll(false);
   addActivity('Provider selected for chat', provider?.name || 'Custom API');
