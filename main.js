@@ -326,6 +326,65 @@ function openCodeModelObject(model) {
   };
 }
 
+async function configureOpenCodeSession(sessionId, options = {}) {
+  if (!sessionId) return;
+
+  const model = openCodeModelObject(options.model);
+  if (model) {
+    await openCodeApi(
+      '/session/' + encodeURIComponent(sessionId) + '/model',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model })
+      },
+      8000
+    );
+  }
+
+  const agent = String(options.subagent || '').trim();
+  if (agent) {
+    await openCodeApi(
+      '/session/' + encodeURIComponent(sessionId) + '/agent',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ agent })
+      },
+      8000
+    );
+  }
+
+  if (model || agent) {
+    opencodeLastSyncKey = '';
+    await pollOpenCodeSession(sessionId);
+  }
+}
+
+function openCodeSelectionFrom(value) {
+  const info = value?.info || value || {};
+  const modelRef = info.model || info.modelRef || {};
+  const providerID = String(
+    info.providerID ||
+    info.provider?.id ||
+    modelRef.providerID ||
+    modelRef.providerId ||
+    ''
+  ).trim();
+  const modelID = String(
+    info.modelID ||
+    info.modelId ||
+    modelRef.id ||
+    modelRef.modelID ||
+    ''
+  ).trim();
+
+  return {
+    model: providerID && modelID ? providerID + '/' + modelID : '',
+    agent: String(info.agent || info.agentName || '').trim()
+  };
+}
+
 function extractOpenCodeMessageText(message) {
   const parts = Array.isArray(message?.parts)
     ? message.parts
@@ -490,9 +549,23 @@ async function runOpenCodeSharedPrompt(prompt, options = {}) {
     parts: [{ type: 'text', text: String(prompt || '') }]
   };
 
-  const model = openCodeModelObject(options.model);
+  let activeModel = String(options.model || '').trim();
+  let activeAgent = String(options.subagent || '').trim();
+
+  if (!activeModel || !activeAgent) {
+    try {
+      const latest = before.messages.find((item) => openCodeMessageRole(item) === 'assistant') ||
+        before.messages.find((item) => item?.info) ||
+        before.session;
+      const selected = openCodeSelectionFrom(latest);
+      if (!activeModel) activeModel = selected.model;
+      if (!activeAgent) activeAgent = selected.agent;
+    } catch {}
+  }
+
+  const model = openCodeModelObject(activeModel);
   if (model) body.model = model;
-  if (options.subagent) body.agent = String(options.subagent);
+  if (activeAgent) body.agent = activeAgent;
 
   opencodeController = new AbortController();
 
@@ -1612,6 +1685,7 @@ async function startTerminal(agent = currentAgent, cwd = currentCwd, options = {
         opencodeDir: selectedCwd
       };
       opencodeActiveSessionId = shared.sessionId;
+      await configureOpenCodeSession(shared.sessionId, options);
       startOpenCodeSync(shared.sessionId);
       send('chat:session', { agent: 'opencode', sessionId: shared.sessionId });
     } catch (error) {
