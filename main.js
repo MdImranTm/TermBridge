@@ -663,14 +663,148 @@ async function detectTools() {
   return result;
 }
 
+async function codexModelCatalog() {
+  if (codexModelCache.value && Date.now() - codexModelCache.at < 5 * 60 * 1000) {
+    return codexModelCache.value;
+  }
+
+  const value = await new Promise((resolve) => {
+    const proc = crossSpawn('codex', ['app-server', '--listen', 'stdio://'], {
+      cwd: currentCwd || os.homedir(),
+      windowsHide: true,
+      shell: false,
+      env: { ...process.env, NO_COLOR: '1', FORCE_COLOR: '0' }
+    });
+
+    let stdout = '';
+    let stderr = '';
+    let settled = false;
+
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try { proc.kill(); } catch {}
+      resolve(result);
+    };
+
+    const sendRpc = (payload) => {
+      try { proc.stdin.write(JSON.stringify(payload) + '\n'); } catch {}
+    };
+
+    const handleLine = (line) => {
+      const trimmed = String(line || '').trim();
+      if (!trimmed) return;
+
+      let msg;
+      try { msg = JSON.parse(trimmed); } catch { return; }
+
+      if (msg.id === 1 && msg.result) {
+        sendRpc({ method: 'initialized' });
+        sendRpc({
+          method: 'model/list',
+          id: 2,
+          params: { limit: 100, includeHidden: false }
+        });
+        return;
+      }
+
+      if (msg.id === 2) {
+        const data = Array.isArray(msg?.result?.data) ? msg.result.data : [];
+        finish({ ok: true, data, error: '' });
+        return;
+      }
+
+      if (msg.id === 1 && msg.error) {
+        finish({ ok: false, data: [], error: msg.error?.message || 'Codex initialize failed.' });
+      }
+
+      if (msg.id === 2 && msg.error) {
+        finish({ ok: false, data: [], error: msg.error?.message || 'Codex model list failed.' });
+      }
+    };
+
+    proc.stdout?.on('data', (chunk) => {
+      stdout += String(chunk || '');
+      const lines = stdout.split(/\r?\n/);
+      stdout = lines.pop() || '';
+      for (const line of lines) handleLine(line);
+    });
+
+    proc.stderr?.on('data', (chunk) => {
+      stderr += String(chunk || '');
+      if (stderr.length > 16000) stderr = stderr.slice(-16000);
+    });
+
+    proc.on('error', (error) => finish({ ok: false, data: [], error: error.message }));
+    proc.on('exit', (code) => {
+      if (!settled) finish({
+        ok: false,
+        data: [],
+        error: stderr.trim() || ('Codex app-server exited with code ' + code)
+      });
+    });
+
+    const timer = setTimeout(
+      () => finish({ ok: false, data: [], error: 'Codex model discovery timed out.' }),
+      25000
+    );
+
+    sendRpc({
+      method: 'initialize',
+      id: 1,
+      params: {
+        clientInfo: {
+          name: 'termbridge',
+          title: 'TermBridge',
+          version: app.getVersion()
+        }
+      }
+    });
+  });
+
+  if (value.ok) codexModelCache = { at: Date.now(), value };
+  return value;
+}
+
+function normalizeOpenCodeModel(item) {
+  if (!item || typeof item !== 'object') return null;
+  const providerID = String(
+    item.providerID ||
+    item.providerId ||
+    item.provider?.id ||
+    item.provider ||
+    ''
+  ).trim();
+  const id = String(item.id || item.modelID || item.modelId || '').trim();
+  if (!id) return null;
+
+  const ref = providerID ? providerID + '/' + id : id;
+  return {
+    ref,
+    name: String(item.name || item.displayName || ref),
+    context: Number(item?.limit?.context || item?.limits?.context || item?.contextWindow || 0) || 0,
+    output: Number(item?.limit?.output || item?.limits?.output || item?.maxOutput || 0) || 0,
+    capabilities: item.capabilities || item.modalities || null,
+    variants: Array.isArray(item.variants) ? item.variants : []
+  };
+}
+
+function normalizeOpenCodeList(value) {
+  const unwrapped = unwrapOpenCode(value);
+  if (Array.isArray(unwrapped)) return unwrapped;
+  if (Array.isArray(unwrapped?.data)) return unwrapped.data;
+  return [];
+}
+
 async function discoverCapabilities(agent) {
   const tool = TOOLS[agent];
   if (!tool) return { models: [], agents: [], commands: [], options: [], meta: {} };
 
   if (tool.kind === 'ai' && !(await commandExists(tool.command))) {
     return {
-      models: tool.models || ['Default'],
-      agents: tool.agents || ['Default'],
+      models: [],
+      agents: [],
       commands: [],
       options: [],
       meta: { installed: false }
@@ -680,18 +814,16 @@ async function discoverCapabilities(agent) {
   const rootHelp = await execCapture(tool.command, ['--help'], { timeout: 10000 });
   const rootParsed = parseHelpCapabilities(rootHelp.stdout || rootHelp.stderr);
   const commands = [...rootParsed.commands];
-  const options = [...rootParsed.options];
+  const cliOptions = [...rootParsed.options];
 
-  // Probe discovered subcommands so the UI follows the installed CLI version
-  // instead of relying on a fixed hard-coded settings list.
   const rootNames = rootParsed.commands
     .map((item) => item.name)
     .filter((name) => /^[a-z][\w:-]*$/i.test(name))
-    .slice(0, 24);
+    .slice(0, 18);
 
   const nestedResults = await Promise.all(
     rootNames.map(async (name) => {
-      const help = await execCapture(tool.command, [name, '--help'], { timeout: 7000 });
+      const help = await execCapture(tool.command, [name, '--help'], { timeout: 5500 });
       return { name, parsed: parseHelpCapabilities(help.stdout || help.stderr) };
     })
   );
@@ -704,7 +836,7 @@ async function discoverCapabilities(agent) {
       });
     }
     for (const option of entry.parsed.options || []) {
-      options.push({
+      cliOptions.push({
         name: entry.name + ' ' + option.name,
         description: option.description || ''
       });
@@ -714,96 +846,138 @@ async function discoverCapabilities(agent) {
   const unique = (items) => {
     const seen = new Set();
     return items.filter((item) => {
-      const key = item.name;
+      const key = item?.name || item?.id || item;
       if (!key || seen.has(key)) return false;
       seen.add(key);
       return true;
     });
   };
 
-  let models = tool.models || ['Default'];
-  let agents = tool.agents || ['Default'];
-  const meta = { installed: true };
+  let models = [];
+  let agents = [];
+  const meta = { installed: true, source: 'runtime' };
 
   if (agent === 'opencode') {
-    const [modelsResult, agentsResult, authResult] = await Promise.all([
-      execCapture('opencode', ['models'], { timeout: 20000 }),
-      execCapture('opencode', ['agent', 'list'], { timeout: 12000 }),
-      execCapture('opencode', ['auth', 'list', '--format', 'json'], { timeout: 10000 })
-    ]);
+    try {
+      await ensureOpenCodeService(currentCwd || projectRoot || os.homedir());
 
-    const detectedModels = modelsResult.ok
-      ? modelsResult.stdout
+      const [modelValue, defaultValue, agentValue, commandValue] = await Promise.all([
+        openCodeApi('/model', { method: 'GET' }, 10000).catch(() => null),
+        openCodeApi('/model/default', { method: 'GET' }, 7000).catch(() => null),
+        openCodeApi('/agent', { method: 'GET' }, 7000).catch(() => null),
+        openCodeApi('/command', { method: 'GET' }, 7000).catch(() => null)
+      ]);
+
+      const modelDetails = normalizeOpenCodeList(modelValue)
+        .map(normalizeOpenCodeModel)
+        .filter(Boolean);
+
+      models = modelDetails.map((item) => item.ref);
+
+      const defaultModel = normalizeOpenCodeModel(unwrapOpenCode(defaultValue));
+      if (defaultModel?.ref) {
+        meta.defaultModel = defaultModel.ref;
+        if (!models.includes(defaultModel.ref)) models.unshift(defaultModel.ref);
+      }
+
+      meta.modelDetails = modelDetails;
+
+      const liveAgents = normalizeOpenCodeList(agentValue)
+        .map((item) => String(item?.name || item?.id || '').trim())
+        .filter(Boolean);
+      agents = liveAgents;
+
+      const liveCommands = normalizeOpenCodeList(commandValue);
+      for (const item of liveCommands) {
+        const rawName = String(item?.name || item?.command || '').trim();
+        if (!rawName) continue;
+        commands.push({
+          name: rawName.startsWith('/') ? rawName : '/' + rawName,
+          description: String(item?.description || item?.title || 'OpenCode command')
+        });
+      }
+
+      meta.sharedSession = true;
+      meta.sessionId = opencodeActiveSessionId || '';
+    } catch (error) {
+      meta.runtimeError = String(error?.message || error);
+    }
+
+    if (!models.length) {
+      const result = await execCapture('opencode', ['models'], { timeout: 18000 });
+      if (result.ok) {
+        models = result.stdout
           .split(/\r?\n/)
           .map((line) => line.trim())
-          .filter(Boolean)
           .filter((line) => /^[^\s]+\/[^\s]+$/.test(line))
-          .slice(0, 300)
-      : [];
+          .slice(0, 300);
+      }
+    }
 
-    let detectedAgents = agentsResult.ok
-      ? agentsResult.stdout
+    if (!agents.length) {
+      const result = await execCapture('opencode', ['agent', 'list'], { timeout: 10000 });
+      if (result.ok) {
+        agents = result.stdout
           .split(/\r?\n/)
           .map((line) => line.trim())
           .filter(Boolean)
           .map((line) => line.split(/\s{2,}|\t/)[0].trim())
           .filter((line) => /^[\w.-][\w. -]{0,79}$/.test(line))
-          .slice(0, 100)
-      : [];
-
-    const liveCommands = [];
-    if (opencodeService?.url && await openCodeHealth(opencodeService.url)) {
-      try {
-        const [serverAgents, serverCommands] = await Promise.all([
-          fetchJson(opencodeService.url + '/agent', { method: 'GET' }, 7000),
-          fetchJson(opencodeService.url + '/command', { method: 'GET' }, 7000)
-        ]);
-
-        if (Array.isArray(serverAgents)) {
-          const names = serverAgents
-            .map((item) => String(item?.name || item?.id || '').trim())
-            .filter(Boolean);
-          if (names.length) detectedAgents = names;
-        }
-
-        if (Array.isArray(serverCommands)) {
-          for (const item of serverCommands) {
-            const rawName = String(item?.name || item?.command || '').trim();
-            if (!rawName) continue;
-            liveCommands.push({
-              name: rawName.startsWith('/') ? rawName : '/' + rawName,
-              description: String(item?.description || item?.title || 'OpenCode command')
-            });
-          }
-        }
-      } catch {}
+          .slice(0, 100);
+      }
     }
 
-    models = ['Default', ...detectedModels.filter((x) => x !== 'Default')];
-    agents = ['Default', ...detectedAgents.filter((x) => x !== 'Default')];
-    commands.push(...liveCommands);
-
+    const authResult = await execCapture('opencode', ['auth', 'list', '--format', 'json'], { timeout: 8000 });
     if (authResult.ok) {
       try {
         const parsedAuth = JSON.parse(authResult.stdout || '[]');
         meta.authenticatedProviders = Array.isArray(parsedAuth) ? parsedAuth.length : undefined;
       } catch {}
     }
-
-    meta.sharedSession = Boolean(opencodeService?.url);
-    meta.sessionId = opencodeActiveSessionId || '';
   }
 
   if (agent === 'codex') {
-    const features = await execCapture('codex', ['features', 'list'], { timeout: 10000 });
-    if (features.ok) meta.features = features.stdout.trim().split(/\r?\n/).filter(Boolean).slice(0, 100);
+    const [catalog, features] = await Promise.all([
+      codexModelCatalog().catch((error) => ({ ok: false, data: [], error: error.message })),
+      execCapture('codex', ['features', 'list'], { timeout: 9000 })
+    ]);
+
+    if (catalog?.ok) {
+      const visible = (catalog.data || []).filter((item) => !item.hidden);
+      models = visible.map((item) => String(item.model || item.id || '')).filter(Boolean);
+      meta.modelDetails = visible.map((item) => ({
+        ref: String(item.model || item.id || ''),
+        name: String(item.displayName || item.model || item.id || ''),
+        isDefault: Boolean(item.isDefault),
+        defaultReasoningEffort: item.defaultReasoningEffort || '',
+        supportedReasoningEfforts: Array.isArray(item.supportedReasoningEfforts)
+          ? item.supportedReasoningEfforts
+          : [],
+        inputModalities: Array.isArray(item.inputModalities) ? item.inputModalities : []
+      }));
+      meta.defaultModel =
+        meta.modelDetails.find((item) => item.isDefault)?.ref ||
+        meta.modelDetails[0]?.ref ||
+        '';
+    } else if (catalog?.error) {
+      meta.runtimeError = catalog.error;
+    }
+
+    if (features.ok) {
+      meta.features = features.stdout.trim().split(/\r?\n/).filter(Boolean).slice(0, 100);
+    }
+  }
+
+  if (agent === 'claude') {
+    const auth = await execCapture('claude', ['auth', 'status'], { timeout: 7000 });
+    meta.authStatus = (auth.stdout || auth.stderr || '').trim().slice(0, 1000);
   }
 
   return {
-    models: [...new Set(models)],
-    agents: [...new Set(agents)],
-    commands: unique(commands).slice(0, 180),
-    options: unique(options).slice(0, 260),
+    models: [...new Set(models.filter(Boolean))],
+    agents: [...new Set(agents.filter(Boolean))],
+    commands: unique(commands).slice(0, 220),
+    options: unique(cliOptions).slice(0, 320),
     meta
   };
 }
