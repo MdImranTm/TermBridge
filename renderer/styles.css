@@ -116,6 +116,7 @@ input,select,textarea{outline:none}
 .main-grid.terminal-expanded{grid-template-columns:184px minmax(330px,.72fr) minmax(560px,1.28fr)}
 .project-panel{height:100%;min-height:0;display:flex;flex-direction:column;background:#fbfcfd;border-right:1px solid var(--line)}
 .panel-head{height:46px;flex:0 0 46px;display:flex;align-items:center;justify-content:space-between;padding:0 9px;border-bottom:1px solid var(--line)}
+.panel-head-actions{display:flex;align-items:center;gap:2px}
 .panel-head strong{display:block;font-size:9.8px}
 .panel-head span{display:block;margin-top:2px;color:var(--muted);font-size:7.3px;max-width:155px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .project-meta{flex:0 0 auto;padding:8px;border-bottom:1px solid var(--line)}
