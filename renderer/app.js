@@ -176,16 +176,45 @@ function loadSessions() {
   try {
     const parsed = JSON.parse(localStorage.getItem('termbridge.sessions') || '[]');
     if (!Array.isArray(parsed)) return [];
-    return parsed.map((session) => ({
-      ...session,
-      options: session?.options && typeof session.options === 'object' ? session.options : {},
-      engineSessionIds: session?.engineSessionIds && typeof session.engineSessionIds === 'object'
-        ? session.engineSessionIds
-        : {},
-      messages: Array.isArray(session?.messages)
-        ? session.messages.map((message) => ({ ...message, streaming: false }))
-        : []
-    }));
+    return parsed.map((session) => {
+      const cleanOptions = (value) => {
+        const source = value && typeof value === 'object' ? value : {};
+        return {
+          model: source.model === 'Default' ? '' : String(source.model || ''),
+          subagent: source.subagent === 'Default' ? '' : String(source.subagent || ''),
+          effort: source.effort === 'default' ? '' : String(source.effort || ''),
+          providerId: String(source.providerId || '')
+        };
+      };
+
+      const engineOptions = {};
+      if (session?.engineOptions && typeof session.engineOptions === 'object') {
+        for (const [key, value] of Object.entries(session.engineOptions)) {
+          engineOptions[key] = cleanOptions(value);
+        }
+      }
+
+      const legacyOptions = cleanOptions(session?.options);
+      const activeKey = session?.agent === 'provider'
+        ? ('provider:' + String(session?.providerId || legacyOptions.providerId || ''))
+        : String(session?.agent || '');
+
+      if (activeKey && !engineOptions[activeKey]) {
+        engineOptions[activeKey] = legacyOptions;
+      }
+
+      return {
+        ...session,
+        options: legacyOptions,
+        engineOptions,
+        engineSessionIds: session?.engineSessionIds && typeof session.engineSessionIds === 'object'
+          ? session.engineSessionIds
+          : {},
+        messages: Array.isArray(session?.messages)
+          ? session.messages.map((message) => ({ ...message, streaming: false }))
+          : []
+      };
+    });
   } catch {
     return [];
   }
@@ -201,10 +230,42 @@ function activeSession() {
   return sessions.find((session) => session.id === activeId) || null;
 }
 
+function engineStateKey(agent = state.agent, providerId = selectedProviderId) {
+  return agent === 'provider'
+    ? ('provider:' + String(providerId || ''))
+    : String(agent || '');
+}
+
+function emptyEngineOptions(providerId = '') {
+  return {
+    model: '',
+    subagent: '',
+    effort: '',
+    providerId: String(providerId || '')
+  };
+}
+
+function saveActiveEngineOptions(session = activeSession()) {
+  if (!session || !state.agent) return;
+  session.engineOptions = session.engineOptions || {};
+  const key = engineStateKey(state.agent, selectedProviderId);
+  if (!key) return;
+  session.engineOptions[key] = { ...options };
+  session.options = { ...options };
+}
+
+function loadEngineOptions(session, agent, providerId = '') {
+  const key = engineStateKey(agent, providerId);
+  return {
+    ...emptyEngineOptions(providerId),
+    ...(session?.engineOptions?.[key] || {})
+  };
+}
+
 function currentEngineSessionId(agent = state.agent) {
   const session = activeSession();
   if (!session) return '';
-  const key = agent === 'provider' ? ('provider:' + selectedProviderId) : agent;
+  const key = engineStateKey(agent, selectedProviderId);
   return session.engineSessionIds?.[key] || '';
 }
 
@@ -219,12 +280,22 @@ function syncSessionEngineState(agent, sessionId, model = '', subagent = '') {
   const session = activeSession();
   if (!session) return;
 
+  const key = engineStateKey(agent, agent === 'provider' ? selectedProviderId : '');
   session.engineSessionIds = session.engineSessionIds || {};
-  if (sessionId) session.engineSessionIds[agent] = sessionId;
+  if (sessionId && key) session.engineSessionIds[key] = sessionId;
+
+  session.engineOptions = session.engineOptions || {};
+  const next = {
+    ...emptyEngineOptions(agent === 'provider' ? selectedProviderId : ''),
+    ...(session.engineOptions[key] || {})
+  };
+
+  if (model) next.model = model;
+  if (subagent) next.subagent = subagent;
+  session.engineOptions[key] = next;
 
   if (agent === state.agent) {
-    if (model) options.model = model;
-    if (subagent) options.subagent = subagent;
+    options = { ...next };
     session.options = { ...options };
   }
 
@@ -372,6 +443,7 @@ function newSession() {
     cwd: state.project?.path || '',
     hasProject: Boolean(state.project?.path),
     options: {},
+    engineOptions: {},
     engineSessionIds: {},
     createdAt: Date.now(),
     messages: []
@@ -407,13 +479,7 @@ async function selectSession(id) {
 
   state.agent = session.agent || state.agent || '';
   selectedProviderId = session.providerId || '';
-  options = {
-    model: '',
-    subagent: '',
-    effort: '',
-    providerId: selectedProviderId,
-    ...(session.options || {})
-  };
+  options = loadEngineOptions(session, state.agent, selectedProviderId);
 
   saveSessions();
   renderAll(true);
@@ -919,6 +985,12 @@ async function loadEngineCapabilities(applyAfter = false) {
 
 async function setEngine(agent) {
   const token = ++engineSwitchToken;
+  const session = activeSession();
+  const previousAgent = state.agent;
+
+  if (session && previousAgent) {
+    saveActiveEngineOptions(session);
+  }
 
   if (agent === 'provider' && !state.providers.length) {
     setEngineBootState('missing', 'Setup');
@@ -932,10 +1004,13 @@ async function setEngine(agent) {
     selectedProviderId = state.providers[0]?.id || '';
   }
 
-  const session = activeSession();
+  options = loadEngineOptions(session, agent, agent === 'provider' ? selectedProviderId : '');
+
   if (session) {
     session.agent = agent;
     session.providerId = agent === 'provider' ? selectedProviderId : '';
+    session.options = { ...options };
+    saveActiveEngineOptions(session);
     saveSessions();
   }
 
@@ -1032,6 +1107,7 @@ async function applyConfiguration() {
     session.agent = state.agent;
     session.providerId = options.providerId;
     session.options = { ...options };
+    saveActiveEngineOptions(session);
     saveSessions();
   }
 
