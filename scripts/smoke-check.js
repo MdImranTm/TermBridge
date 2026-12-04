@@ -12,7 +12,7 @@ if (duplicates.length) {
 }
 
 const requiredIds = [
-  'newChat','sessionList','projectBtn','projectName','toolTabs',
+  'newChat','sessionList','projectBtn','projectName','closeProjectBtn','toolTabs',
   'modelSelect','agentSelect','effortSelect','messages','composer',
   'sendBtn','terminalOutput','terminalState','engineSelect','engineBootState','mainGrid',
   'terminalZoomOut','terminalZoomReset','terminalZoomIn','terminalExpand',
