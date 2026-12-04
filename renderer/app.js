@@ -166,16 +166,16 @@ const els = {
 
 let state = {
   cwd: '',
-  agent: 'powershell',
+  agent: '',
   tools: {},
   project: null,
   providers: []
 };
 
 let options = {
-  model: 'Default',
-  subagent: 'Default',
-  effort: 'default',
+  model: '',
+  subagent: '',
+  effort: '',
   providerId: ''
 };
 
@@ -208,7 +208,17 @@ function uid() {
 function loadSessions() {
   try {
     const parsed = JSON.parse(localStorage.getItem('termbridge.sessions') || '[]');
-    return Array.isArray(parsed) ? parsed : [];
+    if (!Array.isArray(parsed)) return [];
+    return parsed.map((session) => ({
+      ...session,
+      options: session?.options && typeof session.options === 'object' ? session.options : {},
+      engineSessionIds: session?.engineSessionIds && typeof session.engineSessionIds === 'object'
+        ? session.engineSessionIds
+        : {},
+      messages: Array.isArray(session?.messages)
+        ? session.messages.map((message) => ({ ...message, streaming: false }))
+        : []
+    }));
   } catch {
     return [];
   }
@@ -379,11 +389,11 @@ function newSession() {
   const session = {
     id: uid(),
     title: 'New chat',
-    agent: state.agent || 'powershell',
+    agent: state.agent || '',
     providerId: state.agent === 'provider' ? selectedProviderId : '',
     cwd: state.project?.path || '',
     hasProject: Boolean(state.project?.path),
-    options: { ...options },
+    options: {},
     engineSessionIds: {},
     createdAt: Date.now(),
     messages: []
@@ -402,24 +412,35 @@ async function selectSession(id) {
   const session = activeSession();
   if (!session) return;
 
-  if (session.hasProject && session.cwd && session.cwd !== state.project?.path) {
-    const project = await api.openProjectPath(session.cwd);
-    if (project) renderProject(project);
+  if (session.hasProject && session.cwd) {
+    if (session.cwd !== state.project?.path) {
+      const project = await api.openProjectPath(session.cwd);
+      if (project) {
+        renderProject(project);
+      } else {
+        session.hasProject = false;
+        session.cwd = '';
+      }
+    }
+  } else if (state.project) {
+    await api.closeProject();
+    renderProject(null);
   }
 
-  state.agent = session.agent || 'powershell';
-  selectedProviderId = session.providerId || selectedProviderId;
+  state.agent = session.agent || state.agent || '';
+  selectedProviderId = session.providerId || '';
   options = {
-    model: 'Default',
-    subagent: 'Default',
-    effort: 'default',
+    model: '',
+    subagent: '',
+    effort: '',
     providerId: selectedProviderId,
     ...(session.options || {})
   };
 
   saveSessions();
   renderAll(true);
-  await setEngine(state.agent);
+
+  if (state.agent) await setEngine(state.agent);
 }
 
 function showSessionMenu(event, id) {
@@ -435,7 +456,7 @@ function hideSessionMenu() {
   menuSessionId = null;
 }
 
-function sessionAction(action) {
+async function sessionAction(action) {
   const session = sessions.find((item) => item.id === menuSessionId);
   if (!session) return;
 
@@ -449,12 +470,15 @@ function sessionAction(action) {
     copy.id = uid();
     copy.title = (session.title || 'Chat') + ' copy';
     copy.createdAt = Date.now();
+    copy.engineSessionIds = {};
+    copy.messages = (copy.messages || []).map((message) => ({ ...message, streaming: false }));
     sessions.unshift(copy);
     activeId = copy.id;
   }
 
   if (action === 'clear' && confirm('Clear all messages in this chat?')) {
     session.messages = [];
+    session.engineSessionIds = {};
   }
 
   if (action === 'export') {
@@ -473,13 +497,19 @@ function sessionAction(action) {
       saveSessions();
       hideSessionMenu();
       newSession();
+      if (state.agent) await setEngine(state.agent);
       return;
     }
   }
 
   saveSessions();
   hideSessionMenu();
-  renderAll(true);
+
+  if (action === 'delete' || action === 'duplicate') {
+    await selectSession(activeId);
+  } else {
+    renderAll(true);
+  }
 }
 
 function renderSessions() {
@@ -1209,6 +1239,9 @@ function renderProject(project) {
 
   const session = activeSession();
   if (session) {
+    if (changed && session.cwd && session.cwd !== project.path) {
+      session.engineSessionIds = {};
+    }
     session.cwd = project.path;
     session.hasProject = true;
     saveSessions();
@@ -1216,11 +1249,24 @@ function renderProject(project) {
 }
 
 async function pickProject() {
+  const previousPath = state.project?.path || '';
   const project = await api.pickFolder();
   if (!project) return;
+
   renderProject(project);
+
+  const session = activeSession();
+  if (session && previousPath && previousPath !== project.path) {
+    session.engineSessionIds = {};
+    saveSessions();
+  }
+
   addActivity('Project opened', project.path);
   setStatus('Project ready', 'ok');
+
+  if (state.agent) {
+    await setEngine(state.agent);
+  }
 }
 
 function buildReviewPrompt() {
@@ -1729,7 +1775,7 @@ async function launchActiveCli() {
   setEngineBootState('starting', 'Starting');
   setTerminalState('waiting', 'Waiting');
 
-  const result = await api.startAgent(state.agent, options);
+  const result = await api.startAgent(state.agent, startOptionsFor(state.agent));
 
   if (result?.ok) {
     addActivity('Interactive CLI opened', engineDisplayName());
