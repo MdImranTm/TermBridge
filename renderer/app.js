@@ -12,42 +12,8 @@ const TOOL_NAMES = {
 };
 
 const CLI_AI_TOOLS = ['codex', 'claude', 'opencode'];
-const TOOL_SLASH_COMMANDS = {
-  codex: [
-    { name: '/init', description: 'Create project instructions', source: 'Codex' },
-    { name: '/status', description: 'Show current session configuration', source: 'Codex' },
-    { name: '/permissions', description: 'Open permission controls', source: 'Codex' },
-    { name: '/model', description: 'Choose model and reasoning effort', source: 'Codex' },
-    { name: '/review', description: 'Review changes or project work', source: 'Codex' }
-  ],
-  claude: [
-    { name: '/help', description: 'Open Claude Code help', source: 'Claude Code' },
-    { name: '/model', description: 'Choose the active model', source: 'Claude Code' },
-    { name: '/permissions', description: 'Open permission controls', source: 'Claude Code' },
-    { name: '/mcp', description: 'Manage MCP integrations', source: 'Claude Code' },
-    { name: '/compact', description: 'Compact conversation context', source: 'Claude Code' },
-    { name: '/clear', description: 'Start with a clean conversation', source: 'Claude Code' }
-  ],
-  opencode: [
-    { name: '/help', description: 'Open OpenCode help', source: 'OpenCode' },
-    { name: '/connect', description: 'Connect or configure an AI provider', source: 'OpenCode' },
-    { name: '/new', description: 'Start a new OpenCode session', source: 'OpenCode' },
-    { name: '/sessions', description: 'List and switch sessions', source: 'OpenCode' },
-    { name: '/models', description: 'Choose an available model', source: 'OpenCode' },
-    { name: '/agents', description: 'Choose an available agent', source: 'OpenCode' },
-    { name: '/compact', description: 'Compact the current session context', source: 'OpenCode' },
-    { name: '/details', description: 'Toggle tool execution details', source: 'OpenCode' },
-    { name: '/thinking', description: 'Toggle thinking block visibility', source: 'OpenCode' },
-    { name: '/themes', description: 'Open the OpenCode theme selector', source: 'OpenCode' },
-    { name: '/init', description: 'Create or update project AGENTS.md guidance', source: 'OpenCode' },
-    { name: '/undo', description: 'Undo the latest work', source: 'OpenCode' },
-    { name: '/redo', description: 'Restore reverted work', source: 'OpenCode' },
-    { name: '/editor', description: 'Open the external prompt editor', source: 'OpenCode' },
-    { name: '/export', description: 'Export the current OpenCode conversation', source: 'OpenCode' },
-    { name: '/share', description: 'Share the current OpenCode session', source: 'OpenCode' },
-    { name: '/btw', description: 'Ask a side question without changing context', source: 'OpenCode' }
-  ]
-};
+const TOOL_SLASH_COMMANDS = {};
+
 
 const BUILTIN_COMMANDS = [
   { name: '/review', description: 'Review the selected project without making changes', source: 'TermBridge' },
@@ -571,13 +537,23 @@ function engineDisplayName() {
   return TOOL_NAMES[state.agent] || state.agent;
 }
 
+function currentModelDetail() {
+  const ref = options.model || currentCapabilities.meta?.defaultModel || '';
+  return (currentCapabilities.meta?.modelDetails || []).find((item) => item.ref === ref) || null;
+}
+
 function renderChatHeader() {
   const session = activeSession();
   els.chatTitle.textContent = session?.title || 'New chat';
 
   const projectText = state.project?.name ? ' · ' + state.project.name : '';
-  const modelText = options.model && options.model !== 'Default' ? ' · ' + options.model : '';
-  els.chatSubtitle.textContent = engineDisplayName() + modelText + projectText;
+  const effectiveModel = options.model || currentCapabilities.meta?.defaultModel || '';
+  const modelText = effectiveModel ? ' · ' + effectiveModel : '';
+  const detail = currentModelDetail();
+  const contextText = detail?.context
+    ? ' · ' + Math.round(detail.context / 1000) + 'k ctx'
+    : '';
+  els.chatSubtitle.textContent = engineDisplayName() + modelText + contextText + projectText;
   els.activeAgentLabel.textContent = engineDisplayName();
 }
 
@@ -739,6 +715,55 @@ function fillSelect(select, values, selected) {
   select.value = unique.includes(selected) ? selected : unique[0] || '';
 }
 
+function setSelectOptions(select, items, selected = '') {
+  select.innerHTML = '';
+
+  for (const item of items) {
+    const option = document.createElement('option');
+    if (typeof item === 'string') {
+      option.value = item;
+      option.textContent = item;
+    } else {
+      option.value = String(item.value ?? '');
+      option.textContent = String(item.label ?? item.value ?? '');
+      if (item.title) option.title = item.title;
+    }
+    select.appendChild(option);
+  }
+
+  select.value = [...select.options].some((option) => option.value === selected)
+    ? selected
+    : (select.options[0]?.value || '');
+}
+
+function currentReasoningChoices() {
+  if (state.agent !== 'codex') return [];
+
+  const ref = els.modelSelect.value && els.modelSelect.value !== '__custom__'
+    ? els.modelSelect.value
+    : (options.model || currentCapabilities.meta?.defaultModel || '');
+
+  const detail = (currentCapabilities.meta?.modelDetails || []).find((item) => item.ref === ref);
+  return Array.isArray(detail?.supportedReasoningEfforts)
+    ? detail.supportedReasoningEfforts
+        .map((item) => typeof item === 'string' ? item : (item?.reasoningEffort || item?.value || item?.id || ''))
+        .filter(Boolean)
+    : [];
+}
+
+function renderReasoningChoices() {
+  const choices = currentReasoningChoices();
+  const selected = options.effort || '';
+  const items = [{ value: '', label: 'Model default' }];
+
+  for (const effort of choices) {
+    if (!items.some((item) => item.value === effort)) items.push({ value: effort, label: effort });
+  }
+
+  setSelectOptions(els.effortSelect, items, selected);
+  els.effortSelect.disabled = state.agent !== 'codex' || !choices.length;
+}
+
 function updateCustomModelVisibility() {
   const show = els.modelSelect.value === '__custom__';
   els.customModelInput.classList.toggle('hidden', !show);
@@ -756,107 +781,127 @@ async function loadEngineCapabilities(applyAfter = false) {
 
     if (!provider) {
       selectedProviderId = '';
-      currentCapabilities = { models: [], agents: [], commands: [], options: [] };
-      fillSelect(els.modelSelect, ['No provider configured'], 'No provider configured');
-      fillSelect(els.agentSelect, ['Default'], 'Default');
+      currentCapabilities = { models: [], agents: [], commands: [], options: [], meta: {} };
+      setSelectOptions(els.modelSelect, [{ value: '', label: 'No provider configured' }], '');
+      setSelectOptions(els.agentSelect, [{ value: '', label: 'Not applicable' }], '');
+      setSelectOptions(els.effortSelect, [{ value: '', label: 'Not applicable' }], '');
       els.modelSelect.disabled = true;
       els.agentSelect.disabled = true;
       els.effortSelect.disabled = true;
       renderCapabilities();
+      renderChatHeader();
       return;
     }
 
     selectedProviderId = provider.id;
     options.providerId = provider.id;
-    let models = [];
+
     const result = await api.providerModels(provider.id);
     if (state.agent !== capabilityAgent || selectedProviderId !== capabilityProviderId) return;
-    if (result?.ok) models = result.models || [];
 
-    const desired = options.model && options.model !== 'Default'
-      ? options.model
-      : provider.defaultModel || 'Default';
-
-    const choices = ['Default', ...models.filter((x) => x !== 'Default'), '__custom__'];
-    fillSelect(els.modelSelect, choices, choices.includes(desired) ? desired : (desired === 'Default' ? 'Default' : '__custom__'));
-    [...els.modelSelect.options].forEach((option) => {
-      if (option.value === '__custom__') option.textContent = 'Custom model…';
-    });
-
-    if (desired !== 'Default' && !choices.includes(desired)) {
-      els.customModelInput.value = desired;
-      els.modelSelect.value = '__custom__';
-      els.customModelInput.classList.remove('hidden');
-    }
-
-    fillSelect(els.agentSelect, ['Default'], 'Default');
-    els.modelSelect.disabled = false;
-    els.agentSelect.disabled = true;
-    els.effortSelect.disabled = true;
-
+    const models = result?.ok ? (result.models || []) : [];
     currentCapabilities = {
       models,
       agents: [],
       commands: [],
-      options: [
-        { name: 'Provider', description: provider.name },
-        { name: 'Base URL', description: provider.baseURL },
-        { name: 'Adapter', description: provider.type }
-      ]
+      options: [],
+      meta: {
+        source: 'provider',
+        defaultModel: provider.defaultModel || '',
+        providerName: provider.name,
+        baseURL: provider.baseURL,
+        adapter: provider.type,
+        runtimeError: result?.ok ? '' : (result?.error || '')
+      }
     };
 
+    const desired = options.model || '';
+    const modelItems = [
+      { value: '', label: provider.defaultModel ? 'Provider default · ' + provider.defaultModel : 'Provider default' },
+      ...models.map((model) => ({ value: model, label: model })),
+      { value: '__custom__', label: 'Custom model…' }
+    ];
+    setSelectOptions(els.modelSelect, modelItems, models.includes(desired) ? desired : (desired ? '__custom__' : ''));
+
+    if (desired && !models.includes(desired)) {
+      els.customModelInput.value = desired;
+      els.customModelInput.classList.remove('hidden');
+    }
+
+    setSelectOptions(els.agentSelect, [{ value: '', label: 'Not applicable' }], '');
+    setSelectOptions(els.effortSelect, [{ value: '', label: 'Not applicable' }], '');
+    els.modelSelect.disabled = false;
+    els.agentSelect.disabled = true;
+    els.effortSelect.disabled = true;
+
     renderCapabilities();
+    renderChatHeader();
     if (applyAfter) await applyConfiguration();
     return;
   }
 
   if (!CLI_AI_TOOLS.includes(state.agent)) {
-    currentCapabilities = { models: [], agents: [], commands: [], options: [] };
-    fillSelect(els.modelSelect, ['Default'], 'Default');
-    fillSelect(els.agentSelect, ['Default'], 'Default');
+    currentCapabilities = { models: [], agents: [], commands: [], options: [], meta: {} };
+    setSelectOptions(els.modelSelect, [{ value: '', label: 'Not applicable' }], '');
+    setSelectOptions(els.agentSelect, [{ value: '', label: 'Not applicable' }], '');
+    setSelectOptions(els.effortSelect, [{ value: '', label: 'Not applicable' }], '');
     els.modelSelect.disabled = true;
     els.agentSelect.disabled = true;
     els.effortSelect.disabled = true;
     renderCapabilities();
-    if (applyAfter) await applyConfiguration();
+    renderChatHeader();
     return;
   }
 
   const detectedCapabilities = await api.getCapabilities(capabilityAgent);
   if (state.agent !== capabilityAgent) return;
-  currentCapabilities = detectedCapabilities;
 
-  const models = ['Default', ...(currentCapabilities.models || []).filter((x) => x !== 'Default'), '__custom__'];
-  const knownModel = models.includes(options.model);
+  currentCapabilities = detectedCapabilities || { models: [], agents: [], commands: [], options: [], meta: {} };
 
-  fillSelect(
+  const liveModels = currentCapabilities.models || [];
+  const desiredModel = options.model || '';
+  const modelItems = [
+    {
+      value: '',
+      label: currentCapabilities.meta?.defaultModel
+        ? 'CLI default · ' + currentCapabilities.meta.defaultModel
+        : 'Current / CLI default'
+    },
+    ...liveModels.map((model) => ({ value: model, label: model })),
+    { value: '__custom__', label: 'Custom model…' }
+  ];
+
+  setSelectOptions(
     els.modelSelect,
-    models,
-    knownModel ? options.model : (options.model === 'Default' ? 'Default' : '__custom__')
+    modelItems,
+    liveModels.includes(desiredModel)
+      ? desiredModel
+      : (desiredModel ? '__custom__' : '')
   );
 
-  [...els.modelSelect.options].forEach((option) => {
-    if (option.value === '__custom__') option.textContent = 'Custom model…';
-  });
-
-  if (options.model && options.model !== 'Default' && !knownModel) {
-    els.customModelInput.value = options.model;
-    els.modelSelect.value = '__custom__';
+  if (desiredModel && !liveModels.includes(desiredModel)) {
+    els.customModelInput.value = desiredModel;
     els.customModelInput.classList.remove('hidden');
   }
 
-  fillSelect(
+  const liveAgents = currentCapabilities.agents || [];
+  const desiredAgent = options.subagent || '';
+  setSelectOptions(
     els.agentSelect,
-    ['Default', ...(currentCapabilities.agents || []).filter((x) => x !== 'Default')],
-    options.subagent || 'Default'
+    [
+      { value: '', label: 'Current / CLI default' },
+      ...liveAgents.map((agent) => ({ value: agent, label: agent }))
+    ],
+    liveAgents.includes(desiredAgent) ? desiredAgent : ''
   );
 
-  els.effortSelect.value = options.effort || 'default';
   els.modelSelect.disabled = false;
-  els.agentSelect.disabled = state.agent !== 'opencode';
-  els.effortSelect.disabled = state.agent !== 'codex';
+  els.agentSelect.disabled = state.agent !== 'opencode' || !liveAgents.length;
+  renderReasoningChoices();
 
   renderCapabilities();
+  renderChatHeader();
+
   if (applyAfter) await applyConfiguration();
 }
 
@@ -957,17 +1002,16 @@ async function setEngine(agent) {
 
 function selectedModel() {
   if (els.modelSelect.value === '__custom__') {
-    return els.customModelInput.value.trim() || 'Default';
+    return els.customModelInput.value.trim();
   }
-  if (els.modelSelect.value === 'No provider configured') return 'Default';
-  return els.modelSelect.value || 'Default';
+  return els.modelSelect.value || '';
 }
 
 async function applyConfiguration() {
   options = {
     model: selectedModel(),
-    subagent: els.agentSelect.value || 'Default',
-    effort: els.effortSelect.value || 'default',
+    subagent: els.agentSelect.disabled ? '' : (els.agentSelect.value || ''),
+    effort: els.effortSelect.disabled ? '' : (els.effortSelect.value || ''),
     providerId: state.agent === 'provider' ? selectedProviderId : ''
   };
 
@@ -984,7 +1028,10 @@ async function applyConfiguration() {
   if (state.agent === 'provider') {
     setStatus('Provider configuration applied', 'ok');
     setEngineBootState('ready', 'Ready');
-    addActivity('Provider configuration applied', engineDisplayName() + ' · ' + options.model);
+    addActivity(
+      'Provider configuration applied',
+      engineDisplayName() + (options.model ? ' · ' + options.model : '')
+    );
     return;
   }
 
@@ -996,6 +1043,8 @@ async function applyConfiguration() {
     openSettings('clis');
     return;
   }
+
+  if (!state.agent) return;
 
   switchRightView('terminal');
   resetTerminalView();
@@ -1015,11 +1064,15 @@ async function applyConfiguration() {
 
   addActivity(
     'Configuration applied',
-    engineDisplayName() +
-      (options.model !== 'Default' ? ' · ' + options.model : '') +
-      (options.subagent !== 'Default' ? ' · ' + options.subagent : '')
+    [
+      engineDisplayName(),
+      options.model,
+      options.subagent,
+      options.effort
+    ].filter(Boolean).join(' · ')
   );
 }
+
 
 function renderCapabilities() {
   els.capabilitiesList.innerHTML = '';
@@ -1049,19 +1102,47 @@ function renderCapabilities() {
     els.capabilitiesList.appendChild(section);
   };
 
+  const runtimeMeta = [];
+  if (currentCapabilities.meta?.source) {
+    runtimeMeta.push({ name: 'Runtime: ' + currentCapabilities.meta.source, description: 'Detected directly from the active engine.' });
+  }
+  if (currentCapabilities.meta?.defaultModel) {
+    runtimeMeta.push({ name: 'Default: ' + currentCapabilities.meta.defaultModel, description: 'Reported by the active runtime.' });
+  }
+  if (currentCapabilities.meta?.sessionId) {
+    runtimeMeta.push({ name: 'Session: ' + currentCapabilities.meta.sessionId, description: 'Active engine session.' });
+  }
+  if (currentCapabilities.meta?.authenticatedProviders != null) {
+    runtimeMeta.push({ name: 'Providers: ' + currentCapabilities.meta.authenticatedProviders, description: 'Authenticated providers detected by OpenCode.' });
+  }
+  if (currentCapabilities.meta?.runtimeError) {
+    runtimeMeta.push({ name: 'Discovery warning', description: currentCapabilities.meta.runtimeError });
+  }
+  addSection('RUNTIME', runtimeMeta);
+
   addSection(
     'MODELS',
-    (currentCapabilities.models || []).map((name) => ({ name })),
+    (currentCapabilities.meta?.modelDetails || currentCapabilities.models || []).map((item) => {
+      if (typeof item === 'string') return { name: item };
+      const context = item.context ? Math.round(item.context / 1000) + 'k context' : '';
+      const output = item.output ? Math.round(item.output / 1000) + 'k output' : '';
+      return {
+        name: item.name || item.ref,
+        value: item.ref,
+        description: [item.ref, context, output].filter(Boolean).join(' · ')
+      };
+    }),
     (item) => {
-      const name = item.name || item;
-      const exists = [...els.modelSelect.options].some((option) => option.value === name);
+      const value = item.value || item.ref || item.name || item;
+      const exists = [...els.modelSelect.options].some((option) => option.value === value);
       if (exists) {
-        els.modelSelect.value = name;
+        els.modelSelect.value = value;
       } else {
         els.modelSelect.value = '__custom__';
-        els.customModelInput.value = name;
+        els.customModelInput.value = value;
       }
       updateCustomModelVisibility();
+      renderReasoningChoices();
       scheduleAutoApply();
     }
   );
@@ -1094,7 +1175,7 @@ function renderCapabilities() {
     els.terminalInput.focus();
   });
 
-  addSection('OPTIONS', currentCapabilities.options || [], (item) => {
+  addSection('CLI OPTIONS', currentCapabilities.options || [], (item) => {
     switchRightView('terminal');
     els.terminalInput.value = String(item.name || item);
     els.terminalInput.focus();
@@ -1102,7 +1183,7 @@ function renderCapabilities() {
 
   if (!els.capabilitiesList.children.length) {
     els.capabilitiesList.innerHTML =
-      '<div class="empty-panel compact"><b>No extra options detected</b><span>The real interactive terminal still exposes the selected CLI exactly as installed.</span></div>';
+      '<div class="empty-panel compact"><b>No runtime options reported</b><span>The terminal still exposes the installed CLI directly. No fake model or agent choices are added.</span></div>';
   }
 }
 
@@ -1351,7 +1432,7 @@ async function sendMessage(override, review = false) {
     if (state.agent === 'provider') {
       result = await api.sendProviderChat(
         selectedProviderId,
-        options.model === 'Default' ? '' : options.model,
+        options.model || '',
         sessionMessagesForProvider(session)
       );
     } else {
@@ -1437,9 +1518,7 @@ function allCommands() {
     source: engineDisplayName()
   }));
 
-  const slash = TOOL_SLASH_COMMANDS[state.agent] || [];
-
-  return [...BUILTIN_COMMANDS, ...slash, ...runtime].filter((item, index, array) => {
+  return [...BUILTIN_COMMANDS, ...runtime].filter((item, index, array) => {
     return array.findIndex((candidate) => candidate.name === item.name) === index;
   });
 }
@@ -1659,6 +1738,14 @@ function openSettings(tab = 'clis') {
   switchSettingsTab(tab);
   renderSetup();
   renderProviders();
+
+  api.detectTools()
+    .then((tools) => {
+      state.tools = tools || state.tools;
+      renderSetup();
+      renderToolTabs();
+    })
+    .catch(() => {});
 }
 
 function closeSettings() {
@@ -1709,16 +1796,15 @@ function renderSetup() {
       open.addEventListener('click', async () => {
         closeSettings();
         await setEngine(id);
-        await launchActiveCli();
       });
 
       const refresh = document.createElement('button');
       refresh.textContent = 'Refresh options';
       refresh.addEventListener('click', async () => {
-        await setEngine(id);
+        if (state.agent !== id) await setEngine(id);
         await loadEngineCapabilities(false);
         renderCapabilities();
-        setStatus('Options refreshed', 'ok');
+        setStatus('Live options refreshed', 'ok');
       });
 
       actions.append(open, refresh);
@@ -2051,6 +2137,7 @@ els.missingToolAction.addEventListener('click', () => openSettings('clis'));
 els.engineSelect.addEventListener('change', () => setEngine(els.engineSelect.value));
 els.modelSelect.addEventListener('change', () => {
   updateCustomModelVisibility();
+  renderReasoningChoices();
   if (els.modelSelect.value !== '__custom__') scheduleAutoApply();
 });
 els.customModelInput.addEventListener('change', scheduleAutoApply);
@@ -2250,7 +2337,11 @@ api.onSetupComplete(async ({ agent, exitCode, tools }) => {
   }
 });
 
-api.onProjectChanged((project) => renderProject(project));
+api.onProjectChanged((project) => {
+  const samePath = project?.path && project.path === state.project?.path;
+  renderProject(project);
+  if (samePath) addActivity('Project files refreshed', project.name || project.path);
+});
 
 api.onChatStatus(({ status, destination, cwd }) => {
   if (status !== 'running') return;
