@@ -25,7 +25,7 @@ for (const id of requiredIds) {
 
 const requiredMainHandlers = [
   'app:state','tools:detect','tools:capabilities','tools:install',
-  'folder:pick','project:refresh','agent:start','chat:send',
+  'folder:pick','project:refresh','project:open-path','project:close','agent:start','chat:send',
   'chat:provider-send','chat:stop','terminal:write','terminal:restart',
   'providers:list','providers:save','providers:delete','providers:test',
   'providers:models'
@@ -38,7 +38,7 @@ for (const handler of requiredMainHandlers) {
 }
 
 const requiredPreloadMethods = [
-  'getState','detectTools','getCapabilities','installTool','pickFolder',
+  'getState','detectTools','getCapabilities','installTool','pickFolder','refreshProject','openProjectPath','closeProject',
   'startAgent','sendChat','sendProviderChat','listProviders','saveProvider',
   'deleteProvider','testProvider','providerModels','onChatSession','onEngineSync'
 ];
@@ -68,12 +68,17 @@ if (!main.includes("initial: '& ' +")) {
   throw new Error('Interactive AI CLI launch is not using the PowerShell call operator.');
 }
 
-if (!main.includes("['run', '--format', 'json']")) {
-  throw new Error('OpenCode chat runner is not configured for JSON event output.');
+if (!main.includes("'/session/' + encodeURIComponent(sessionId) + '/prompt'")) {
+  throw new Error('OpenCode queued prompt API integration is missing.');
 }
 
-if (!main.includes("['session', 'export', detectedSessionId]")) {
-  throw new Error('OpenCode missing-output recovery is not present.');
+if (!main.includes("'/session/' + encodeURIComponent(sessionId) + '/model'") ||
+    !main.includes("'/session/' + encodeURIComponent(sessionId) + '/agent'")) {
+  throw new Error('OpenCode live model/agent switching API integration is missing.');
+}
+
+if (!main.includes('readOpenCodeSessionSnapshot') || !main.includes('openCodeCompletedAt')) {
+  throw new Error('OpenCode turn-completion polling is missing.');
 }
 
 if (!main.includes("send('chat:session'")) {
@@ -134,8 +139,8 @@ if (!main.includes('ensureOpenCodeService') || !main.includes('ensureOpenCodeSes
   throw new Error('Shared OpenCode service/session architecture is missing.');
 }
 
-if (!main.includes("'/session/' + encodeURIComponent(sessionId) + '/message'")) {
-  throw new Error('OpenCode shared-session message API is missing.');
+if (!main.includes("'/api/status'") || !main.includes('openCodeApi')) {
+  throw new Error('Modern OpenCode /api route probing is missing.');
 }
 
 if (!main.includes("'attach'") || !main.includes('opencodeAttachUrl')) {
@@ -152,6 +157,36 @@ if (!app.includes('api.onEngineSync')) {
 
 if (!app.includes('applyTerminalZoom') || !app.includes('applyTerminalExpanded')) {
   throw new Error('Terminal zoom/expand controls are missing.');
+}
+
+
+if (/models:\s*\[\s*['"]Default['"]/.test(main) || /agents:\s*\[\s*['"]Default['"]/.test(main)) {
+  throw new Error('Hard-coded fake default model/agent catalogs remain in main process.');
+}
+
+if (app.includes("const TOOL_SLASH_COMMANDS = {\n  codex:") ||
+    app.includes("const TOOL_SLASH_COMMANDS = {\r\n  codex:")) {
+  throw new Error('Hard-coded CLI slash-command catalogs remain in renderer.');
+}
+
+if (!main.includes('codexModelCatalog') || !main.includes("'model/list'")) {
+  throw new Error('Codex runtime model catalog integration is missing.');
+}
+
+if (!main.includes("'--output-format', 'stream-json'")) {
+  throw new Error('Claude stream-json transport is missing.');
+}
+
+if (!main.includes('startProjectWatcher') || !main.includes("fs.watch(projectRoot")) {
+  throw new Error('Live project file synchronization watcher is missing.');
+}
+
+if (!app.includes('session.engineSessionIds = {}')) {
+  throw new Error('Fresh/cleared chat external-session isolation is missing.');
+}
+
+if (!app.includes("api.closeProject()")) {
+  throw new Error('Project-less chat must be able to close the previous project context.');
 }
 
 console.log('Static smoke checks passed.');
