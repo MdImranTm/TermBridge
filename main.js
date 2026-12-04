@@ -31,7 +31,8 @@ const TOOLS = {
     label: 'Codex',
     command: 'codex',
     kind: 'ai',
-    install: 'npm install -g @openai/codex',
+    install: 'npm install -g @openai/codex@latest',
+    requiresNpm: true,
     docs: 'https://developers.openai.com/codex/cli',
     models: [],
     agents: []
@@ -40,7 +41,8 @@ const TOOLS = {
     label: 'Claude Code',
     command: 'claude',
     kind: 'ai',
-    install: 'npm install -g @anthropic-ai/claude-code',
+    install: 'irm https://claude.ai/install.ps1 | iex',
+    requiresNpm: false,
     docs: 'https://docs.anthropic.com/en/docs/claude-code',
     models: [],
     agents: []
@@ -50,6 +52,7 @@ const TOOLS = {
     command: 'opencode',
     kind: 'ai',
     install: 'npm install -g @opencode/cli',
+    requiresNpm: true,
     docs: 'https://opencode.ai/v2/docs',
     models: [],
     agents: []
@@ -2235,14 +2238,16 @@ app.whenReady().then(() => {
     const tool = TOOLS[agent];
     if (!tool?.install) return { ok: false, reason: 'No installer is configured for this tool.' };
 
-    if (!(await commandExists('npm'))) {
+    if (tool.requiresNpm && !(await commandExists('npm'))) {
       return {
         ok: false,
-        reason: 'Node.js/npm is required. Install Node.js LTS, then retry.'
+        reason: 'Node.js/npm is required for this CLI installer. Install Node.js LTS, then retry.'
       };
     }
 
     stopTerminal();
+    if (agent === 'opencode') stopOpenCodeService();
+
     terminal = pty.spawn(
       'powershell.exe',
       ['-NoLogo', '-NoProfile', '-Command', tool.install],
