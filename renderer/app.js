@@ -164,6 +164,7 @@ let engineSwitchToken = 0;
 let configApplyTimer = null;
 let terminalFontSize = Number(localStorage.getItem('termbridge.terminalFontSize') || '7.4');
 let terminalExpanded = localStorage.getItem('termbridge.terminalExpanded') === '1';
+let pendingTerminalSessionSync = null;
 
 function uid() {
   return (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random())
@@ -2395,7 +2396,18 @@ api.onChatStatus(({ status, destination, cwd }) => {
 
 api.onChatSession(({ agent, sessionId }) => {
   if (!agent || !sessionId) return;
+
+  const previous = currentEngineSessionId(agent);
   syncSessionEngineState(agent, sessionId);
+
+  if (
+    agent === state.agent &&
+    (agent === 'codex' || agent === 'claude') &&
+    previous !== sessionId
+  ) {
+    pendingTerminalSessionSync = { agent, sessionId };
+  }
+
   addActivity('AI session linked', (TOOL_NAMES[agent] || agent) + ' · ' + sessionId);
 });
 
@@ -2500,6 +2512,23 @@ api.onChatComplete(({ ok, text, error, code, sessionId, agent }) => {
   renderMessages(false);
   setStatus(ok ? 'Ready' : 'AI error', ok ? 'ok' : 'error');
   addActivity(ok ? 'AI response completed' : 'AI request failed', engineDisplayName());
+
+  const sync = pendingTerminalSessionSync;
+  if (
+    sync &&
+    ok &&
+    sync.agent === state.agent &&
+    sync.sessionId === currentEngineSessionId(sync.agent)
+  ) {
+    pendingTerminalSessionSync = null;
+    api.startAgent(sync.agent, startOptionsFor(sync.agent))
+      .then((result) => {
+        if (result?.ok) addActivity('Terminal session synchronized', TOOL_NAMES[sync.agent] || sync.agent);
+      })
+      .catch(() => {});
+  } else if (sync && (!ok || sync.agent !== state.agent)) {
+    pendingTerminalSessionSync = null;
+  }
 });
 
 (async function init() {
