@@ -1029,7 +1029,9 @@ async function discoverCapabilities(agent) {
         supportedReasoningEfforts: Array.isArray(item.supportedReasoningEfforts)
           ? item.supportedReasoningEfforts
           : [],
-        inputModalities: Array.isArray(item.inputModalities) ? item.inputModalities : []
+        inputModalities: Array.isArray(item.inputModalities) ? item.inputModalities : [],
+        context: Number(item.contextWindow || item.context_window || item.contextLimit || 0) || 0,
+        output: Number(item.maxOutputTokens || item.outputLimit || item.output_limit || 0) || 0
       }));
       meta.defaultModel =
         meta.modelDetails.find((item) => item.isDefault)?.ref ||
