@@ -245,7 +245,7 @@ function assert(cond, message) {
 
   const requiredListeners = {
     newChat: 'click', projectsNav: 'click', providersNav: 'click', chatSearchBtn: 'click',
-    projectBtn: 'click', openFolderBtn: 'click', refreshProjectBtn: 'click',
+    projectBtn: 'click', openFolderBtn: 'click', closeProjectBtn: 'click', refreshProjectBtn: 'click',
     commandPaletteBtn: 'click', reviewBtn: 'click', settingsBtn: 'click', setupBtn: 'click',
     missingToolAction: 'click', engineSelect: 'change', modelSelect: 'change',
     agentSelect: 'change', effortSelect: 'change', applyConfigBtn: 'click',
@@ -290,6 +290,20 @@ function assert(cond, message) {
   await new Promise(r => setTimeout(r, 330));
   const opencodeCalls = calls.startAgent.filter(call => call.agent === 'opencode');
   assert(opencodeCalls.length >= 2, 'Model change did not auto-apply/restart OpenCode');
+
+  get('engineSelect').value = 'codex';
+  get('engineSelect').dispatchEvent({ type: 'change', target: get('engineSelect') });
+  await new Promise(r => setTimeout(r, 50));
+  const codexStart = calls.startAgent.filter(call => call.agent === 'codex').at(-1);
+  assert(codexStart, 'Codex selection did not start Codex');
+  assert(!codexStart.options?.model, 'OpenCode model leaked into Codex configuration');
+  assert(!codexStart.options?.subagent, 'OpenCode agent leaked into Codex configuration');
+
+  get('engineSelect').value = 'opencode';
+  get('engineSelect').dispatchEvent({ type: 'change', target: get('engineSelect') });
+  await new Promise(r => setTimeout(r, 50));
+  const restoredOpenCode = calls.startAgent.filter(call => call.agent === 'opencode').at(-1);
+  assert(restoredOpenCode.options?.model === 'openai/test-model', 'OpenCode engine-specific model was not restored');
 
   const before = get('paletteModal').classList.contains('hidden');
   get('commandPaletteBtn').click();
