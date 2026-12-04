@@ -1,7 +1,7 @@
 {
   "name": "termbridge",
-  "version": "1.4.0",
-  "description": "Professional Windows AI coding workspace with shared OpenCode TUI/chat sessions, live engine state synchronization, validated settings, real PTY terminal, and reliable chat completion.",
+  "version": "1.5.0",
+  "description": "Runtime-driven Windows AI coding workspace with isolated chat sessions, live project synchronization, shared OpenCode state, Codex runtime catalogs, Claude streaming, and verified interactive terminal controls.",
   "main": "main.js",
   "author": "MdImranTm",
   "license": "MIT",
