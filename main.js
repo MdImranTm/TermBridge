@@ -13,13 +13,16 @@ let chatProcess = null;
 let providerController = null;
 let projectRoot = null;
 let currentCwd = os.homedir();
-let currentAgent = 'powershell';
+let currentAgent = '';
 let terminalLaunch = null;
 let opencodeService = null;
 let opencodeController = null;
 let opencodeActiveSessionId = '';
 let opencodeSyncTimer = null;
 let opencodeLastSyncKey = '';
+let projectWatcher = null;
+let projectWatchTimer = null;
+let codexModelCache = { at: 0, value: null };
 
 const TOOLS = {
   powershell: { label: 'PowerShell', command: 'powershell.exe', kind: 'shell' },
@@ -30,8 +33,8 @@ const TOOLS = {
     kind: 'ai',
     install: 'npm install -g @openai/codex',
     docs: 'https://developers.openai.com/codex/cli',
-    models: ['Default'],
-    agents: ['Default']
+    models: [],
+    agents: []
   },
   claude: {
     label: 'Claude Code',
@@ -39,8 +42,8 @@ const TOOLS = {
     kind: 'ai',
     install: 'npm install -g @anthropic-ai/claude-code',
     docs: 'https://docs.anthropic.com/en/docs/claude-code',
-    models: ['Default'],
-    agents: ['Default']
+    models: [],
+    agents: []
   },
   opencode: {
     label: 'OpenCode',
@@ -48,8 +51,8 @@ const TOOLS = {
     kind: 'ai',
     install: 'npm install -g @opencode/cli',
     docs: 'https://opencode.ai/v2/docs',
-    models: ['Default'],
-    agents: ['Default', 'build', 'plan']
+    models: [],
+    agents: []
   }
 };
 
@@ -715,6 +718,51 @@ function loadWorkspaceState() {
 
 function saveWorkspaceState() {
   writeJson(statePath('workspace-state.json'), { projectRoot });
+}
+
+function stopProjectWatcher() {
+  if (projectWatchTimer) clearTimeout(projectWatchTimer);
+  projectWatchTimer = null;
+  if (projectWatcher) {
+    try { projectWatcher.close(); } catch {}
+  }
+  projectWatcher = null;
+}
+
+function startProjectWatcher() {
+  stopProjectWatcher();
+  if (!projectRoot || !fs.existsSync(projectRoot)) return;
+
+  try {
+    projectWatcher = fs.watch(projectRoot, { recursive: true }, () => {
+      if (projectWatchTimer) clearTimeout(projectWatchTimer);
+      projectWatchTimer = setTimeout(() => {
+        if (!projectRoot) return;
+        send('project:changed', projectInfo(projectRoot));
+      }, 350);
+    });
+  } catch {
+    projectWatcher = null;
+  }
+}
+
+function chooseSuggestedAgent(tools) {
+  for (const id of ['opencode', 'codex', 'claude']) {
+    if (tools?.[id]?.installed) return id;
+  }
+  return 'powershell';
+}
+
+function setProjectRoot(folder) {
+  projectRoot = folder || null;
+  currentCwd = projectRoot || os.homedir();
+  saveWorkspaceState();
+  stopTerminal();
+  stopOpenCodeService();
+  startProjectWatcher();
+  const project = projectRoot ? projectInfo(projectRoot) : null;
+  send('project:changed', project);
+  return project;
 }
 
 function providerFile() {
@@ -1662,15 +1710,19 @@ function createWindow() {
 app.whenReady().then(() => {
   loadWorkspaceState();
 
-  ipcMain.handle('app:state', async () => ({
-    cwd: currentCwd,
-    agent: currentAgent,
-    platform: process.platform,
-    version: app.getVersion(),
-    tools: await detectTools(),
-    project: projectRoot ? projectInfo(projectRoot) : null,
-    providers: listProviders()
-  }));
+  ipcMain.handle('app:state', async () => {
+    const tools = await detectTools();
+    if (!currentAgent) currentAgent = chooseSuggestedAgent(tools);
+    return {
+      cwd: currentCwd,
+      agent: currentAgent,
+      platform: process.platform,
+      version: app.getVersion(),
+      tools,
+      project: projectRoot ? projectInfo(projectRoot) : null,
+      providers: listProviders()
+    };
+  });
 
   ipcMain.handle('tools:detect', () => detectTools());
   ipcMain.handle('tools:capabilities', (_event, agent) => discoverCapabilities(agent));
@@ -1720,31 +1772,19 @@ app.whenReady().then(() => {
 
     if (result.canceled || !result.filePaths[0]) return null;
 
-    projectRoot = result.filePaths[0];
-    currentCwd = projectRoot;
-    saveWorkspaceState();
-    stopTerminal();
-
-    const project = projectInfo(projectRoot);
-    send('project:changed', project);
-    return project;
+    return setProjectRoot(result.filePaths[0]);
   });
 
   ipcMain.handle('project:refresh', () => (projectRoot ? projectInfo(projectRoot) : null));
+
+  ipcMain.handle('project:close', () => setProjectRoot(null));
 
   ipcMain.handle('project:open-path', (_event, folder) => {
     try {
       const resolved = path.resolve(String(folder || ''));
       if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) return null;
 
-      projectRoot = resolved;
-      currentCwd = projectRoot;
-      saveWorkspaceState();
-      stopTerminal();
-
-      const project = projectInfo(projectRoot);
-      send('project:changed', project);
-      return project;
+      return setProjectRoot(resolved);
     } catch {
       return null;
     }
@@ -1833,7 +1873,7 @@ app.whenReady().then(() => {
   });
 
   createWindow();
-  startTerminal('powershell', currentCwd, {});
+  startProjectWatcher();
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
@@ -1852,6 +1892,7 @@ app.on('before-quit', () => {
     try { opencodeController.abort(); } catch {}
   }
   stopOpenCodeService();
+  stopProjectWatcher();
 });
 
 app.on('window-all-closed', () => {
