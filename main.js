@@ -1862,6 +1862,28 @@ function describeStructuredEvent(agent, event) {
     return '';
   }
 
+  if (agent === 'claude') {
+    if (event.type === 'system' && event.subtype === 'init') {
+      return '[Claude Code] session ' + (event.session_id || '') +
+        (event.model ? ' · ' + event.model : '') + '\r\n';
+    }
+
+    if (event.type === 'assistant' && Array.isArray(event.message?.content)) {
+      const tools = event.message.content.filter((item) => item?.type === 'tool_use');
+      if (tools.length) {
+        return tools.map((item) =>
+          '[Claude Code] tool: ' + (item.name || 'tool') +
+          (item.input?.command ? '\r\n  $ ' + item.input.command : '')
+        ).join('\r\n') + '\r\n';
+      }
+    }
+
+    if (event.type === 'result' && event.is_error) {
+      return '[Claude Code] error: ' + String(event.result || event.error || 'Unknown error') + '\r\n';
+    }
+    return '';
+  }
+
   if (agent === 'opencode') {
     if (event.type === 'step_start') return '[OpenCode] step started\r\n';
     if (event.type === 'tool_use') {
@@ -1895,6 +1917,22 @@ function extractAssistantEventText(agent, event) {
     return '';
   }
 
+  if (agent === 'claude') {
+    if (event.type === 'assistant' && Array.isArray(event.message?.content)) {
+      return event.message.content
+        .filter((item) => item?.type === 'text')
+        .map((item) => String(item.text || '').trim())
+        .filter(Boolean)
+        .join('\n\n');
+    }
+
+    if (event.type === 'result' && typeof event.result === 'string' && event.result.trim()) {
+      return event.result.trim();
+    }
+
+    return '';
+  }
+
   if (agent === 'opencode') {
     if (event.type === 'text' && event.part?.type === 'text' && !event.part?.synthetic) {
       return String(event.part.text || '').trim();
@@ -1923,10 +1961,10 @@ function buildChatCommand(agent, prompt, options = {}) {
   }
 
   if (agent === 'claude') {
-    const args = ['-p', prompt, '--output-format', 'json'];
+    const args = ['-p', prompt, '--output-format', 'stream-json', '--verbose'];
     if (sessionId) args.push('--resume', sessionId);
     if (model) args.push('--model', model);
-    return { command: 'claude', args, format: 'json' };
+    return { command: 'claude', args, format: 'jsonl' };
   }
 
   if (agent === 'opencode') {
@@ -2064,7 +2102,7 @@ async function runChatPrompt(agent, prompt, options = {}) {
 
     let finalText = [...new Set(assistantParts)].join('\n\n').trim();
 
-    if (agent === 'claude' && stdoutBuffer.trim()) {
+    if (agent === 'claude' && spec.format === 'json' && stdoutBuffer.trim()) {
       try {
         const parsed = JSON.parse(stdoutBuffer.trim());
         const sid = extractSessionId(parsed);
