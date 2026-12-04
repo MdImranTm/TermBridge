@@ -1102,13 +1102,21 @@ function providerHeaders(provider, secret) {
 }
 
 async function fetchJson(url, options = {}, timeoutMs = 30000) {
-  const controller = new AbortController();
+  const timeoutController = new AbortController();
   const externalSignal = options.signal;
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const timer = setTimeout(() => timeoutController.abort(), timeoutMs);
+
+  let signal = timeoutController.signal;
+  if (externalSignal) {
+    signal = typeof AbortSignal.any === 'function'
+      ? AbortSignal.any([externalSignal, timeoutController.signal])
+      : externalSignal;
+  }
+
   try {
     const requestOptions = { ...options };
     delete requestOptions.signal;
-    const response = await fetch(url, { ...requestOptions, signal: externalSignal || controller.signal });
+    const response = await fetch(url, { ...requestOptions, signal });
     const raw = await response.text();
     let data = null;
     try {
@@ -1120,8 +1128,8 @@ async function fetchJson(url, options = {}, timeoutMs = 30000) {
       const message =
         typeof data === 'string'
           ? data.slice(0, 600)
-          : data?.error?.message || data?.message || response.statusText;
-      throw new Error(response.status + ' ' + message);
+          : data?.error?.message || data?.error || data?.message || response.statusText;
+      throw new Error(response.status + ' ' + String(message || response.statusText));
     }
     return data;
   } finally {
