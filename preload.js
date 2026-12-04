@@ -10,6 +10,7 @@ contextBridge.exposeInMainWorld('termbridge', {
   pickFolder: () => ipcRenderer.invoke('folder:pick'),
   refreshProject: () => ipcRenderer.invoke('project:refresh'),
   openProjectPath: (folder) => ipcRenderer.invoke('project:open-path', folder),
+  closeProject: () => ipcRenderer.invoke('project:close'),
 
   startAgent: (agent, options = {}) =>
     ipcRenderer.invoke('agent:start', { agent, options }),
