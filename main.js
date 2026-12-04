@@ -1832,24 +1832,6 @@ function extractSessionId(value) {
   ).trim();
 }
 
-function extractOpenCodeExportText(data) {
-  const messages = Array.isArray(data?.messages) ? data.messages : [];
-  const assistants = messages.filter((message) => {
-    const role = message?.info?.role || message?.role;
-    return role === 'assistant';
-  });
-
-  for (let i = assistants.length - 1; i >= 0; i--) {
-    const message = assistants[i];
-    const parts = Array.isArray(message?.parts) ? message.parts : [];
-    const texts = parts
-      .filter((part) => part?.type === 'text' && !part?.synthetic)
-      .map((part) => String(part.text || '').trim())
-      .filter(Boolean);
-    if (texts.length) return texts.join('\n\n');
-  }
-  return '';
-}
 
 function describeStructuredEvent(agent, event) {
   if (!event || typeof event !== 'object') return '';
@@ -1954,8 +1936,7 @@ function extractAssistantEventText(agent, event) {
 }
 
 function buildChatCommand(agent, prompt, options = {}) {
-  const model = options.model && options.model !== 'Default' ? String(options.model) : '';
-  const subagent = options.subagent && options.subagent !== 'Default' ? String(options.subagent) : '';
+  const model = options.model ? String(options.model) : '';
   const sessionId = String(options.engineSessionId || '').trim();
 
   if (agent === 'codex') {
@@ -1975,15 +1956,6 @@ function buildChatCommand(agent, prompt, options = {}) {
     if (sessionId) args.push('--resume', sessionId);
     if (model) args.push('--model', model);
     return { command: 'claude', args, format: 'jsonl' };
-  }
-
-  if (agent === 'opencode') {
-    const args = ['run', '--format', 'json'];
-    if (sessionId) args.push('--session', sessionId);
-    if (model) args.push('--model', model);
-    if (subagent) args.push('--agent', subagent);
-    args.push(prompt);
-    return { command: 'opencode', args, format: 'jsonl' };
   }
 
   return null;
@@ -2129,27 +2101,6 @@ async function runChatPrompt(agent, prompt, options = {}) {
       });
     }
 
-    // OpenCode has had versions where a run succeeds and persists the assistant
-    // message but stdout omits the text event. Recover from the session export.
-    if (agent === 'opencode' && !finalText && detectedSessionId) {
-      const exported = await execCapture(
-        'opencode',
-        ['session', 'export', detectedSessionId],
-        { cwd: currentCwd || projectRoot || os.homedir(), timeout: 20000, maxBuffer: 12 * 1024 * 1024 }
-      );
-      if (exported.ok && exported.stdout.trim()) {
-        try {
-          finalText = extractOpenCodeExportText(JSON.parse(exported.stdout.trim())).trim();
-          if (finalText) {
-            send('terminal:data', {
-              raw: '[OpenCode] recovered final reply from session export\r\n',
-              agent,
-              source: 'chat-runner'
-            });
-          }
-        } catch {}
-      }
-    }
 
     if (!finalText && code === 0 && stdoutBuffer.trim() && spec.format !== 'jsonl') {
       finalText = stdoutBuffer.trim();
