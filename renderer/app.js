@@ -352,6 +352,17 @@ function addActivity(title, detail = '') {
 }
 
 function newSession() {
+  options = {
+    model: '',
+    subagent: '',
+    effort: '',
+    providerId: state.agent === 'provider' ? selectedProviderId : ''
+  };
+
+  streamingAssistantId = null;
+  streamingText = '';
+  pendingResponse = false;
+
   const session = {
     id: uid(),
     title: 'New chat',
@@ -1480,6 +1491,7 @@ async function runBuiltinCommand(input) {
 
   if (command === '/new') {
     newSession();
+    if (state.agent) await setEngine(state.agent);
     return true;
   }
 
@@ -1487,8 +1499,10 @@ async function runBuiltinCommand(input) {
     const session = activeSession();
     if (session) {
       session.messages = [];
+      session.engineSessionIds = {};
       saveSessions();
       renderMessages(true);
+      if (state.agent) await setEngine(state.agent);
     }
     return true;
   }
@@ -2109,7 +2123,10 @@ function resizeComposer() {
   els.composer.style.height = Math.min(145, els.composer.scrollHeight) + 'px';
 }
 
-els.newChat.addEventListener('click', newSession);
+els.newChat.addEventListener('click', async () => {
+  newSession();
+  if (state.agent) await setEngine(state.agent);
+});
 els.projectsNav.addEventListener('click', pickProject);
 els.providersNav.addEventListener('click', () => openSettings('providers'));
 
