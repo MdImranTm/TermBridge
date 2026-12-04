@@ -156,7 +156,7 @@ const localStorage = {
   removeItem: (k) => storage.delete(k)
 };
 
-const calls = { startAgent: [], sendChat: [], openProject: [], providers: 0 };
+const calls = { startAgent: [], sendChat: [], openProject: [], closeProject: 0, providers: 0 };
 const eventHandlers = {};
 const api = {
   getState: async () => ({
@@ -174,15 +174,24 @@ const api = {
     claude: { installed: true }, opencode: { installed: true }
   }),
   getCapabilities: async (agent) => ({
-    models: agent === 'opencode' ? ['Default', 'openai/test-model'] : ['Default'],
-    agents: agent === 'opencode' ? ['Default', 'build'] : ['Default'],
-    commands: [{ name: 'help', description: 'Runtime help' }],
-    options: [{ name: '--help', description: 'Help option' }], meta: { installed: true }
+    models: agent === 'opencode' ? ['openai/test-model', 'anthropic/test-model'] : [],
+    agents: agent === 'opencode' ? ['build', 'plan'] : [],
+    commands: [{ name: '/help', description: 'Runtime help' }],
+    options: [{ name: '--help', description: 'Help option' }],
+    meta: {
+      installed: true,
+      source: 'runtime',
+      defaultModel: agent === 'opencode' ? 'openai/test-model' : '',
+      modelDetails: agent === 'opencode'
+        ? [{ ref: 'openai/test-model', name: 'Test Model', context: 200000, output: 32000 }]
+        : []
+    }
   }),
   installTool: async () => ({ ok: true }),
   pickFolder: async () => null,
   refreshProject: async () => null,
   openProjectPath: async (p) => { calls.openProject.push(p); return null; },
+  closeProject: async () => { calls.closeProject++; return null; },
   startAgent: async (agent, options) => { calls.startAgent.push({ agent, options }); return { ok: true, agent, status: 'starting' }; },
   send: async () => true,
   resize: async () => true,
@@ -322,6 +331,14 @@ function assert(cond, message) {
     sessionId: 'ses_shared',
     text: 'fast reply'
   });
+
+  const callsBeforeNewChat = calls.startAgent.length;
+  get('newChat').click();
+  await new Promise(r => setTimeout(r, 50));
+  assert(calls.startAgent.length > callsBeforeNewChat, 'New Chat did not restart the active engine with a fresh session');
+  const freshStart = calls.startAgent.at(-1);
+  assert(freshStart.agent === 'opencode', 'New Chat changed the selected engine unexpectedly');
+  assert(!freshStart.options?.engineSessionId, 'New Chat reused the previous external AI session');
 
   console.log('Renderer interaction checks passed.');
   console.log('startAgent calls:', calls.startAgent.length);
