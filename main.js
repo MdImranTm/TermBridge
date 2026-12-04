@@ -1594,8 +1594,9 @@ function psQuote(value) {
 }
 
 function buildLaunch(agent, options = {}) {
-  const model = options.model && options.model !== 'Default' ? String(options.model) : '';
-  const subagent = options.subagent && options.subagent !== 'Default' ? String(options.subagent) : '';
+  const model = options.model ? String(options.model) : '';
+  const subagent = options.subagent ? String(options.subagent) : '';
+  const sessionId = String(options.engineSessionId || '').trim();
 
   if (agent === 'cmd') return { shell: 'cmd.exe', args: [], title: 'CMD', initial: '' };
   if (agent === 'powershell') {
@@ -1607,46 +1608,50 @@ function buildLaunch(agent, options = {}) {
     };
   }
 
-  const cliArgs = [];
-  if (agent === 'codex') {
-    if (model) cliArgs.push('--model', model);
-    if (options.effort && options.effort !== 'default') {
-      cliArgs.push('-c', 'model_reasoning_effort="' + options.effort + '"');
-    }
-  } else if (agent === 'claude') {
-    if (model) cliArgs.push('--model', model);
-  } else if (agent === 'opencode') {
-    if (options.opencodeAttachUrl && options.engineSessionId) {
-      const attachArgs = [
-        'attach',
-        options.opencodeAttachUrl,
-        '--dir',
-        options.opencodeDir || currentCwd || os.homedir(),
-        '--session',
-        options.engineSessionId
-      ];
-      return {
-        shell: 'powershell.exe',
-        args: ['-NoLogo', '-NoProfile', '-NoExit'],
-        title: TOOLS[agent]?.label || agent,
-        initial: '& ' + ['opencode', ...attachArgs].map(psQuote).join(' ')
-      };
-    }
-    if (model) cliArgs.push('--model', model);
-    if (subagent) cliArgs.push('--agent', subagent);
+  if (agent === 'opencode' && options.opencodeAttachUrl && sessionId) {
+    const attachArgs = [
+      'attach',
+      options.opencodeAttachUrl,
+      '--dir',
+      options.opencodeDir || currentCwd || os.homedir(),
+      '--session',
+      sessionId
+    ];
+    return {
+      shell: 'powershell.exe',
+      args: ['-NoLogo', '-NoProfile', '-NoExit'],
+      title: TOOLS[agent]?.label || agent,
+      initial: '& ' + ['opencode', ...attachArgs].map(psQuote).join(' ')
+    };
   }
 
-  const commandName =
-    agent === 'codex' ? 'codex' :
-    agent === 'claude' ? 'claude' :
-    agent === 'opencode' ? 'opencode' :
-    'powershell';
+  let command = [];
+
+  if (agent === 'codex') {
+    command = ['codex'];
+    if (model) command.push('--model', model);
+    if (options.effort) {
+      command.push('-c', 'model_reasoning_effort="' + options.effort + '"');
+    }
+    if (sessionId) command.push('resume', sessionId);
+  } else if (agent === 'claude') {
+    command = ['claude'];
+    if (sessionId) command.push('--resume', sessionId);
+    if (model) command.push('--model', model);
+  } else if (agent === 'opencode') {
+    command = ['opencode'];
+    if (model) command.push('--model', model);
+    if (subagent) command.push('--agent', subagent);
+    if (sessionId) command.push('--session', sessionId);
+  } else {
+    command = ['powershell'];
+  }
 
   return {
     shell: 'powershell.exe',
     args: ['-NoLogo', '-NoProfile', '-NoExit'],
     title: TOOLS[agent]?.label || agent,
-    initial: '& ' + [commandName, ...cliArgs].map(psQuote).join(' ')
+    initial: '& ' + command.map(psQuote).join(' ')
   };
 }
 
